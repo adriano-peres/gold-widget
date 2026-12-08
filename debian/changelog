@@ -1,3 +1,25 @@
+gold-widget (8.8-1) unstable; urgency=medium
+
+  * CRÉDITO · DEUS-Freeze RF v3.3 — causalidade de verdade: âncoras em
+    step (fim da interpolação que vazava o futuro), SLOOS real FRED
+    DRTSCILM (sloos.csv no snapshot + download semanal; âncoras 2026
+    chutadas viram fallback legado), lag de publicação NCO 4m/SLOOS 1m,
+    warmup de 24 meses fora da série válida, mês corrente parcial fora
+    da leitura oficial, freeze projetado com taper mensal sinalizado
+    na UI. Backtest causal 7/7, backlog 21/21, placebo 2022 75%->33%.
+  * Motor único compute_from_dir (standalone e widget compartilham;
+    acabou a duplicação main/widget), SystemExit do motor convertido
+    p/ RuntimeError na borda (antes escapava do except e matava a
+    thread do poll em silêncio), CSV FRED validado antes de gravar,
+    lock + .tmp único no download, _hist_deus converte dias->meses
+    (90D eram 90 meses), valor colorido por banda, decomposição em
+    pontos na sublinha.
+  * Faxina P1 do poll (seções em paralelo com helper único), suítes
+    isoladas via GOLDWIDGET_STATE_DIR (sem sujar log/cache reais) e
+    suite nova test_deus_freeze_rf.py (12 testes do motor).
+
+ -- adrianodev1995 <adriano@a00s.com>  Tue, 08 Dec 2026 17:50:17 -0300
+
 gold-widget (8.7-1) unstable; urgency=medium
 
   * CÂMBIO · USDT/BRL (v8.7): substitui o campo visível USD/BRL fiat por

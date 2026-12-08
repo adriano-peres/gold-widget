@@ -4,6 +4,9 @@
 import time, threading, unittest, contextlib
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
+import os as _os, tempfile as _tf
+_os.environ.setdefault("GOLDWIDGET_STATE_DIR",
+                       _tf.mkdtemp(prefix="gw-test-state-"))
 import gold_widget as gw
 
 def _today():

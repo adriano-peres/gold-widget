@@ -2,549 +2,12 @@
 # -*- coding: utf-8 -*-
 """
 Ouro Widget — preço do ouro (spot) no desktop.
-v5:
-  * Tudo da v4 intacto (goldprice.dev como fonte principal do spot USD/BRL,
-    baseline PAXG/awesomeapi, camada desktop, menu, arrastar, cache, 429...).
-  * NOVO — cotações da CHINA (mapeadas em ~/gold-china-apis/RELATORIO.md),
-    normalizadas pelas regras de exibição:
-      - preço POR GRAMA     -> sempre BRL  (CNY/g x CNYBRL via awesomeapi)
-      - preço por ONÇA TROY -> sempre USD  (mesmo vindo da China:
-        CNY/oz ÷ USDCNY, com USDCNY = USDBRL ÷ CNYBRL)
-    Fontes (grátis, sem chave):
-      - Sina hq.sinajs.cn     : SGE Au99.99, Au(T+D) + hf_XAU (fallback USD)
-      - Eastmoney push2delay  : futuro SHFE (113.aum); fallback SGE (118.*)
-      - jijinhao/cngold       : base China Gold (JO_52683)
-      - xxapi.cn              : barras de ouro de banco
-v5.1:
-  * Removidas, a pedido do usuário, as cotações:
-      - CHINA · SPOT LONDRES (goldprice.org, CNY/oz)
-      - CHINA · VAREJO / joalherias (jijinhao JO_42660, marcas xxapi)
-      - CHINA · RECICLAGEM (xxapi 24K)
-    Mantido o restante: spot principal USD/BRL, bolsas SGE/SHFE, referência
-    base China Gold e barras de banco.
-  * NOVO — fallback do spot principal: se goldprice.dev falhar, o spot USD
-    vem da Sina (hf_XAU) e o BRL é derivado (USD x USDBRL awesomeapi).
-  * NOVO — modo --dump: busca tudo sem abrir interface e imprime normalizado.
-v5.2:
-  * NOVO — cadeia de fallback em TODAS as fontes:
-      - spot USD : goldprice.dev -> Sina hf_XAU -> goldprice.org
-      - spot BRL : goldprice.dev -> derivado USD x USDBRL -> goldprice.org/BRL
-      - FX       : awesomeapi -> currency-api (jsdelivr) -> open.er-api.com
-      - baseline : Binance PAXG -> OKX PAXG-USDT (candles diários)
-      - semana   : awesomeapi daily -> snapshot histórico jsdelivr (-7d)
-      - SHFE     : Eastmoney 113.aum -> Sina nf_AU0
-      - base CN  : jijinhao JO_52683 -> derivada do spot intl (hf_XAU x USDCNY)
-      - barras   : xxapi -> cache por até 24h (depois sai da lista)
-v5.3:
-  * Fallbacks disparam também quando a fonte RESPONDE SEM DADO (antes só
-    em exceção): Eastmoney SHFE f43="-" -> Sina nf_AU0; jijinhao sem
-    JO_52683 -> base derivada.
-  * Derivação (BRL e base CN) só com dado fresco: exige spot USD deste
-    ciclo e câmbio com até FX_MAX_AGE (15 min); câmbio valida valores > 0.
-  * Variação "no dia" pausa se o baseline (PAXG) for de outro dia UTC.
-  * Indicador separado: "spot offline (cache)" no rodapé principal;
-    China segue online com idade própria. Cache salvo em todo ciclo.
-  * Lock entre poller e "Atualizar agora"; save_cache atômico
-    (.tmp + os.replace); --dump tolera pct nulo.
-v5.4 (ALTERAÇÃO LOCAL — não enviada ao repositório):
-  * NOVO — seção "EUA · COMBUSTÍVEL": média semanal de VAREJO (bomba) da
-    gasolina regular e do diesel on-highway nos EUA, em US$/gal com impostos.
-   Fonte grátis sem chave: AmericasOilWatch /api/v1/us-prices, que replica
-   as séries EIA EMM_EPMR / EMD_EPD2D (rota petroleum/pri/gnd).
-v5.5 (ALTERAÇÃO LOCAL — não enviada ao repositório):
-   * NOVO — fallback do combustível EUA (antes fonte única). Cadeia inteira
-     de VAREJO de bomba com impostos (média nacional semanal; nada de
-     atacado/platts/barril):
-       - AmericasOilWatch                    [principal, como no v5.4]
-       - EIA dnav oficial (HTML semanal)     [mesmas séries, fonte raiz]
-       - FRED fredgraph.csv (GASREGW)        [cobre só a gasolina; o FRED
-         não publica diesel de varejo]
-       - EIA API v2 (petroleum/pri/gnd)      [se EIA_API_KEY no ambiente;
-         chave grátis em eia.gov/opendata/register.php]
-   * Cache de combustível vence após 14 dias (2 releases semanais
-     perdidas), mesmo padrão das barras de banco (24 h).
-v5.6 (fusão das forks local + instalada):
-   * NOVO — seção "COMEX · FUTURO (GC=F)" (que só existia na cópia
-     instalada): futuro ouro contínuo via chart do Yahoo Finance (grátis,
-     sem chave), USD/oz, variação vs fechamento anterior e contango vs
-     spot. O contínuo rola sozinho p/ o contrato mais líquido (dez/26;
-     em nov/dez, fev/27). Falha isoladamente; marca "(cache)" após
-     FUT_STALE (10 min).
-    * O repo passa a ter TUDO: spot+China+COMEX+combustível EUA (v5.5).
-v5.7:
-   * NOVO — seção "BRASIL · RISCO SOBERANO": CDS soberano de 5 anos do
-     Brasil em bps, com variação de 1 semana e probabilidade de default
-     implícita (hipótese de 40% de recuperação). Fonte grátis sem chave:
-     worldgovernmentbonds.com — POST JSON no REST interno deles
-     (wp-json/country/v1/main), exigindo header Origin no host www (o
-     apex está com o certificado SSL vencido desde out/2024; usar SEMPRE
-     www). Cadeia: payload embutido no código -> se falhar, extrai o
-     payload fresco da página do país e repete. Dado lento (e resposta
-     de ~100 KB): refetch a cada 15 min; cache vence após 7 dias.
-v5.8:
-   * NOVO — fallback do CDS Brasil (antes WGB era fonte única). Cadeia:
-     WGB (intraday) -> Investing.com SSR (EOD, delayed ~1 dia) -> cache 7d.
-     O Investing expõe o BRGV5YUSAC=R como JSON embutido no __NEXT_DATA__
-     da página do instrumento (urllib puro, sem chave). Check no
-     lastUpdateTime (epoch ms): cotação mais velha que 4 dias = feed
-     congelado -> é rejeitada e NÃO renova o cache (que vence em 7d).
-     Pegadinha: o lastClose do SSR vem corrompido (190.23 com last
-     121.08); fechamento anterior real = last - change. PD implícita
-     calculada com a mesma fórmula do WGB (1 - exp(-s/(1-R)), rec. 40% —
-      confere com o lastCdsDefaultProb deles, horizonte 1 ano).
- v5.9 (ALTERAÇÃO LOCAL — não enviada ao repositório):
-    * TROCA da fonte do combustível EUA: sai a EIA SEMANAL com toda a
-      cadeia (AmericasOilWatch -> dnav -> FRED -> API v2), entra a AAA
-      Fuel Prices (gasprices.aaa.com) — média nacional DIÁRIA de varejo,
-      gasolina regular e diesel, US$/gal. Motivo: a EIA só publica
-      1x/semana (a API v2 não tem frequência diária de varejo —
-      confirmado nos metadados) e o usuário quer o dado do dia. A AAA
-      atualiza todo dia ("updated daily"; rede de postos OPIS/WEX).
-      Sem chave: scrape da tabela nacional (table-mob) com urllib puro,
-      mesmo padrão dos scrapes dnav/Investing já existentes. Variação
-      exibida = vs ontem (linhas Current/Yesterday da tabela). Dado
-      diário não muda no ciclo de 90 s: refetch no máx. 1/h
-      (FUEL_REFETCH); cache vence após 14 dias (FUEL_MAX_AGE, inalterado).
- v4: BRL por grama; camada desktop; polling 90 s; backoff 429; baseline PAXG.
- v6.0:
-    * NOVO — clique num valor abre um popup com o grafico do ativo no periodo
-      escolhido (7D/1M/3M/6M/1A, conforme a fonte): spot USD/BRL (PAXG),
-      COMEX GC=F (Yahoo), SGE/SHFE (SGE oficial/Eastmoney), base China Gold
-      (derivada), barras (proxy SGE), combustiveis EUA (FRED), CDS 5 anos
-      (Investing, 7D/1M). Clique simples abre; arrastar continua movendo;
-      duplo-clique encosta no canto. Cursor de "mao" marca o que e clicavel.
-      Menu botao-direito ganhou "Ver grafico". Sem dependencia nova: Canvas
-      puro + urllib. Fallback: log local acumulado (~/.local/share/...).
- v6.1 (ESTA VERSAO):
-    * NOVO — secao "NYMEX · DIESEL (HO=F)": futuro ULSD/heating oil (o
-      benchmark do diesel da foto do TradingView HO1!), USD/gal, cotacao
-      intraday do front-month com var. vs fechamento anterior. Alem do preco
-      por galao, mostra o equivalente US$/barril (x42 — a escala em que o
-      grafico da foto cotava: 210 = US$ 5.00/gal).
-    * Cadeia de fallback:
-        - Yahoo HO=F (chart API, como o GC=F)     [principal]
-        - FXEmpire /commodities/ho (blob JSON do
-          react-query no SSR; vendor Oanda; traz
-          last/change/prevClose/lastUpdate/OI e
-          futuresMonth p/ o rotulo do contrato)   [fallback 1]
-        - Trading Economics (scrape market_last)  [fallback 2; referencia]
-        - cache local, com etiqueta "(cache)" apos
-          FUT_STALE (10 min) e expiracao em 4 dias
-          (cobre o fim de semana sem pregao).
-     * Refetch a cada HO_REFETCH (5 min; 2 futuros no mesmo IP do Yahoo nao
-       pode virar martelada). Grafico historico: Yahoo HO=F (7D-1A) com
-       fallback no log local. Falha isolada das demais secoes.
- v6.2 (ESTA VERSAO):
-    * NOVO — secao "RUSSIA · CRUDE URALS": preco do Urals (blend de
-      exportacao russo, FOB NW Europe/Primorsk), US$/barril com variacao
-      do dia. Dado NAO existe em bolsa regular (Yahoo/FRED/Investing/TE
-      nao tem serie de spot do Urals — verificado), e o spot vem de
-      avaliacoes com 1-2 dias de atraso. Fontes gratis sem chave:
-        - OilPrice.com oil-price-charts: tabela com a linha do Urals
-          (data-name 'Urals-Brent'; GET puro, mesmo padrao dos scrapes
-          AAA/dnav/Investing ja existentes)           [principal]
-        - OilPrice.com /freewidgets/json_get_oilprices: POST JSON que o
-          proprio grafico do blend usa (CSRF via /ajax/csrf; o POST
-          exige header X-Requested-With, senao volta HTML) [fallback 1]
-        - cache local, etiqueta "(cache)" e expiracao em 7 dias.
-    * Refetch no max. 1/h (dado tem atraso de 1-2 dias; martelada nao
-      adianta). Grafico historico (7D/1M/3M/6M/1A): series do mesmo
-      endpoint freewidgets (periodos 4=1M, 6=3M, 5=1A), com fallback no
-      log local. Falha isolada das demais secoes.
- v6.3 (ESTA VERSAO):
-     * NOVO — secao "BRENT · CRUDE (BENCHMARK)": o benchmark global do
-       petroleo (mar do Norte; precifica ~2/3 do crude mundial),
-       US$/barril com variacao do dia. Cadeia:
-         - Yahoo BZ=F (chart API, intraday do front-month; mesmo
-           pipeline do GC=F/HO=F)                       [principal]
-         - FXEmpire /commodities/brent-crude-oil (blob JSON do
-           react-query no SSR; vendor Oanda — CFD BCO/USD realtime;
-           last/change/percentChange/previousClose/high/low/
-           lastUpdate; marker unico "vendorSymbol":"BCO/USD", blob
-           DIFERENTE do do HO)                          [fallback 1]
-         - OilPrice.com oil-price-charts, linha data-name
-           'Brent-Crude' (data-id 46; avaliacao c/ ~11 min de atraso)
-                                                        [fallback 2]
-         - OilPrice.com /freewidgets/json_get_oilprices (blend_id=46;
-           CSRF + X-Requested-With, como no Urals)       [fallback 3]
-         - cache local, etiqueta "(cache)" apos FUT_STALE (10 min) e
-           expiracao em 4 dias (cobre o fim de semana).
-     * NOVO — backoff por SECAO (offline / 429): cadeia morta nao vira
-       martelada. Cada secao com refetch proprio (GC=F, combustivel,
-       CDS, HO=F, Urals, Brent) ganha um cooldown que dobra a cada
-       falha consecutiva da cadeia (teto 30 min); "429" em qualquer
-       degrau da cadeia conta como falha dupla. Sucesso zera o estado.
-       A tabela do OilPrice.com (serve Urals E Brent) agora tem cache
-       de 2 min p/ nao duplicar request entre as duas secoes.
-     * GC=F (v5.6) ganha cadeia de fallback: Yahoo chart ->
-       Trading Economics (scrape SSR, comma-tolerante) -> cache.
-     * Grafico historico: Yahoo BZ=F (7D-1A), fallback no log local.
-       Falha isolada das demais secoes.
- v6.4 PERFEITA (ESTA VERSAO — correcao dos 429 do GC=F):
-     * GC=F vira cadeia de 6 fontes + cache: Yahoo-q1 -> Yahoo-q2 ->
-       FXEmpire ouro (/commodities/gold, CFD Oanda) -> TradingEconomics ->
-       goldprice.org (spot proxy) -> Sina hf_XAU (spot proxy) -> cache 4d.
-       Qualquer degrau vivo salva o preco; UI mostra a fonte
-       (Yahoo/FXE/TE/GPorg/Sina) e "(cache)" apos 10min.
-     * Backoff POR FONTE: cada fonte tem cooldown proprio (429 = falha
-       dupla + jitter). Fallback que salva NAO anistia a primaria morta —
-       era esse o bug que martelava o Yahoo banido a cada 90s e eternizava
-       o 429. Cadeia toda morta ainda ganha cooldown da secao (teto 30min).
-     * GC_REFETCH 90s -> 5min (igual HO/Brent; 3x menos pressao no Yahoo),
-       throttle 1,5s entre calls Yahoo, tentativa automatica query2 em 429,
-       log com lock thread-safe, jitter no poller, GC expira em 4d como
-       HO/Brent, HO/Brent ganham Yahoo-q2 + mesmo backoff por fonte.
- v6.5 (2026-09-17, a pedido do usuário):
-     * REMOVIDO — seção "COMEX · FUTURO (GC=F)" e TODA a seção CHINA
-       (BOLSAS SGE/SHFE, REFERÊNCIA Base China Gold, BARRAS DE BANCO).
-       Buscas desativadas: Sina, Eastmoney, jijinhao, xxapi e cadeia Yahoo-GC.
-       Mantidos: spot USD/BRL, combustível EUA, CDS, HO=F, Brent, Urals.
-       Spot agora usa goldprice.dev -> goldprice.org (sem fallback Sina).
- v6.6 (ESTA VERSAO, a pedido do usuário):
-     * NOVO — seção "FERTILIZANTE · UREIA", 2 linhas em US$/t:
-         - "Uréia (spot intl.)"  : diário. O TE espelha o granular FOB
-           GOLFO EUA (conferido: TE 460.00 == futuro CBOT UFV1! 460.0 no
-           mesmo dia; por isso o rótulo não fala "Oriente Médio").
-         - "Uréia CFR Brasil"    : futuro CBOT/CME "Urea (Granular) CFR
-           Brazil" (UFB=F) — preço da ureia chegando no porto brasileiro.
-     * Cadeias de fallback (cada fonte com cooldown próprio, igual v6.4):
-         - spot : TradingEconomics (scrape market_last, mesmo scraper do
-                  HO=F) -> TradingView scanner (POST JSON público, contínuo
-                  CBOT:UFV1! — a MESMA base do TE) -> World Bank Pink Sheet
-                  (xlsx mensal parseado com stdlib: zip + XML; série "Urea"
-                  f.o.b. Oriente Médio, US$/mt — BASE DIFERENTE, por isso o
-                  rodapé mostra "mensal") -> cache 14d.
-         - CFR  : Yahoo UFB=F (chart API, q1 -> q2 em 429) -> TradingView
-                  (CBOT:UFB1!) -> cache 14d.
-         - Investigações que MORRERAM no teste (não viram degrau): CEPEA
-           (sem indicador de ureia), FMI/PCPS (não tem ureia), FRED (só
-           índice PPI), Investing/Barchart/CME (403/challenge), DBnomics
-           (sem PCPS). Pink Sheet: a URL do xlsx muda de "safra" p/ safra
-           -> descobre na página oficial (fallback: URL conhecida).
-     * Refetch no máx. 1/h (dado diário; martelada não adianta); cooldown
-       por fonte + por seção; cache vence em 14 dias.
-      * Grafico no clique: ureia spot usa o Pink Sheet (mensal: 1M/3M/6M/1A;
-        janela < ~2 meses cai no log local); CFR Brasil so tem o log local
-        (1M). Menu "Ver grafico" ganhou as duas entradas. Falha isolada.
- v6.7 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — seção "ENXOFRE · SPOT CN": enxofre elemental (granular,
-        spot da China — NÃO existe público em US$/t: Pink Sheet SEM série
-        sulfur (conferido no xlsx), IMF/FRED/Yahoo/OilPrice/Investing
-        sem, futuro não tem em bolsa nenhuma). As DUAS fontes vivas
-        publicam CNY/t e espelham o MESMO mercado (conferido: SunSirs
-        09-16 = 7704.00 == fech. anterior do TE):
-          - TradingEconomics /commodity/sulfur (scrape market_last) [1º]
-          - SunSirs EN prodetail-427 (tabela diária com 6 dias; o site
-            tem anti-bot JS que seta o cookie HW_CHECK=<hash> e
-            recarrega — replicado com urllib em 2 GETs)      [2º]
-          - cache local, "(cache)" após 2h, expira em 14 dias.
-      * Exibição em US$/t: price CNY ÷ USDCNY (USDCNY = USDBRL ÷ CNYBRL,
-        3 fontes via fetch_fx). Câmbio velho (>FX_MAX_AGE) = mostra o
-        CNY/t cru (rodapé avisa). Log do gráfico SÓ em US$/t (escala
-        consistente; CNY cru não entra no histórico).
-      * Gráfico no clique: 7D = tabela do SunSirs (6 pontos reais,
-        convertidos com o USDCNY de agora, anotado no rodapé); 1M+
-        = log local. Falha isolada das demais seções.
- v6.8 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — seção "CHINA · CRUDE SC (XANGAI)": futuro de crude da INE
-        (Shanghai International Energy Exchange, o "Shanghai oil"), CNY/bbl
-        exibido em US$/bbl. Investigação ao vivo (2026-09-17):
-          - Yahoo NÃO tem SC=F (404 validado contra BZ=F 200 na mesma rota)
-          - TradingView scanner não cobre futuros da INE (0 resultados)
-          - SunSirs "Crude oil" (prodetail-1127) é o fechamento do BRENT em
-            US$/bbl (105,83 == BZ=F), base errada p/ o SC -> fora
-        Cadeia (cooldown por fonte, padrão v6.4):
-          - Sina nf_SC0 [principal]: realtime-ish (sessão noturna 21:00-
-            02:30 BJT); f[8] last, f[27] 昨结算 (settlement). PEGADINHA:
-            f[10] (805,0) é o LIMITE-UP — nunca usar como fechamento
-          - Eastmoney futsseapi /static/142_scm_qt (p vs j settlement)
-          - Eastmoney push2delay 142.scm (f43/10, tick 0.1 CNY; o f170
-            calcula vs limite-up -> NÃO serve como pct; degrau sem pct)
-          - cache local, "(cache)" após FUT_STALE (10 min), expira 4 dias
-        Variação do dia = convenção chinesa (vs settlement anterior, hoje
-        -0,94%); Sina e futsseapi batem entre si. Conversão US$/bbl SÓ com
-        USDCNY fresco (padrão do enxofre); sem câmbio: CNY/bbl cru.
-        Gráfico no clique: kline diário 142.scm convertido ÷USDCNY de hoje,
-        fallback no log local. Falha isolada das demais seções.
-  v6.9 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — seção "EMIRADOS · CRUDE MURBAN": preço do Murban (blend de
-        exportação de Abu Dhabi, precificado pela ADNOC; benchmark asiático
-        oficial desde a ICE Futures Abu Dhabi). US$/bbl com variação do dia.
-        Investigação ao vivo (2026-09-17): Yahoo NÃO tem MU=F/MOF=F/MURBAN
-        (404/Not Found validado), TV scanner sem o ativo (0 resultados,
-        testados ICEEUR:MURBAN/MOF1!/ADNOC:MURBAN1!), FXEmpire 404 e
-        TradingEconomics /commodity/murban SEM cotação (página sem
-        market_last). O Murban vive no OilPrice.com, mesma infra do Urals:
-          - oil-price-charts: linha data-name 'Murban-Crude' (blend_id
-            4464; GET puro; avaliação c/ delay de minutos — conferido:
-            16-Minute Delay)                          [principal]
-          - /freewidgets/json_get_oilprices (blend_id=4464; CSRF +
-            X-Requested-With, como no Urals/Brent)    [fallback 1]
-          - cache local, etiqueta "(cache)", expiração em 7 dias
-            (padrão Urals: avaliação com atraso).
-      * Refetch no máx. 1/h (dado de avaliação; martelada não adianta).
-        Cooldown por fonte + por seção (padrão v6.4). A tabela do
-        OilPrice.com agora serve Urals + Brent + Murban (cache 2 min já
-        existente evita request duplicado entre as três seções).
-      * Gráfico no clique (7D/1M/3M/6M/1A): séries do freewidgets (mesmos
-        períodos do Urals: 4=1M, 6=3M, 5=1A), com fallback no log local.
-        Falha isolada das demais seções.
-  v7.0 (ESTA VERSAO, a pedido do usuário):
-      * URALS com delay HALVO: investigação ao vivo (17/09/2026) achou a
-        MESMA avaliação spot republicada em T+1 (o OilPrice.com repassa
-        T+2 — conferido no mesmo instante: OilPrice 111.77/stamp 15-09
-        vs TE e minfin 121.61/16-09). Cadeia nova, cada fonte com
-        cooldown próprio (padrão v6.4):
-          - TradingEconomics /commodity/urals-oil (scrape market_last,
-            o MESMO scraper do HO=F/ureia/sulfur; data real do dado
-            parseada do resumo '... USD/Bbl on September 16, 2026')
-                                                        [1º, T+1]
-          - minfin.com.ua /markets/oil/urals/ (tabela diária dd.mm.yyyy,
-            GET puro sem chave, decimal com vírgula)    [2º, T+1]
-          - OilPrice.com tabela (GET, como antes)        [3º, T+2]
-          - OilPrice.com freewidgets (CSRF + XHR)        [4º, T+2]
-        O delay do rodapé agora vem da DATA REAL do dado (diff em dias),
-        não de texto fixo da fonte.
-      * Investigação que MORREU (não viram degrau): Investing RU congelado
-        desde 25/02/2026; CBR /hd_base/urals/ = 404 (série diária retirada
-        do ar); SPIMEX (bolsa física/futuro FOB Primorsk, cotação de bolsa
-        com 15 min de delay, em RUB) geo-bloqueia fora da Rússia (HTTP 000
-        e transport error testados); ProFinance sem Urals; FRED/EIA/IMF/
-        Pink Sheet mensais. Tempo real verdadeiro exige terminal pago
-        (Bloomberg/Reuters/Argus/Platts).
-  v7.1 (a pedido do usuário):
-      * NOVO — janela REDIMENSIONÁVEL: arrastar a borda/canto invisível
-        (6px nas bordas, 14px nos cantos; cursor muda por direção; nada
-        aparece na UI). Resize DIRECIONAL: bordas oeste/norte movem a
-        janela e ancoram o lado oposto (clamp reposiciona junto). Mínimo
-        200x150 ("só o título visível"), máximo = tela. O TEXTO NÃO
-        ESCALA: o conteúdo só reflowa.
-      * NOVO — rolagem OCULTA: todo o conteúdo vive num frame interno
-        dentro de um Canvas (body). SEM scrollbar na UI; quando o
-        conteúdo não couber, a roda do mouse rola (wheel p/ vertical,
-        Shift+wheel p/ horizontal; 1 passo = 1/10 da janela). Sem
-        overflow: wheel ignorado e view presa no topo. Bind no toplevel
-        cobre os labels criados dinamicamente; popups de gráfico (outro
-        Toplevel) não são afetados.
-      * NOVO — tamanho PERSISTENTE: last["win"] = {w,h} no cache normal
-        (save_cache atômico já existente); restaurado no boot com clamp
-        de tela. "Encostar no canto" (menu/duplo-clique) respeita o
-        tamanho escolhido.
-      * Nota de implementação: alças de resize são Frames translúcidos
-        (bg igual ao fundo) filhos do frame da borda, com nome Tk
-        explícito (edge_r/l/b/t, grip_se/sw/ne/nw) para debug/hit-test;
-        guardas _resizing nos handlers de arraste (bindtags do toplevel
-        disparavam o mover-janela junto com o resize).
- v7.2 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — seção "COBRE · COMEX (HG=F)": futuro contínuo do cobre
-        (benchmark global do metal, US$/lb), cotação intraday com
-        variação vs fechamento anterior. Posição: logo abaixo do
-        OURO · SPOT (metal junto de metal).
-      * Cadeia (cada fonte com cooldown próprio, padrão v6.4):
-          - Yahoo HG=F (chart API, q1 -> q2 em 429)      [principal]
-          - FXEmpire /commodities/copper (blob react-query do SSR;
-            marker "vendorSymbol":"HG" único na página; quote direto no
-            data, NÃO em prices[...] como o Brent). O top-level espelha
-            o contrato MAIS LÍQUIDO (dez/26, OI 171.866 — conferido ao
-            vivo; o front set/26 tem OI 1.363), por isso NÃO usamos o
-            front-pick do HO=F: aqui o benchmark É o mais ativo.
-            Mesma base do TE (conferido no mesmo instante: FXE 6.836
-            vs TE 6.8306)                            [fallback 1]
-          - TradingEconomics /commodity/copper (scrape market_last,
-            mesmo scraper do HO=F/ureia/sulfur/urals) [fallback 2]
-          - cache local, etiqueta "(cache)" após FUT_STALE (10 min) e
-            expiração em 4 dias (cobre o fim de semana sem pregão).
-      * Refetch no máx. 1/5min (intraday, igual HO/Brent; o throttle
-        global de 1,5s do Yahoo e o 429 = falha dupla já protegem o
-        HG=F, que disputa o mesmo IP do GC/HO/BZ). Gráfico no clique:
-        série diária do Yahoo HG=F (7D-1A), fallback no log local.
-        Falha isolada das demais seções.
-  v7.3 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — linha "CU0 · SHFE" dentro da seção COBRE: o cobre da CHINA
-        (contrato principal contínuo CU0 = 沪铜主连 da Shanghai Futures
-        Exchange, CNY/t com tick 10; ~US$ 7.1/lb hoje vs US$ 6.8/lb do
-        COMEX). MESMA UNIDADE da linha de cima (US$/lb) p/ comparar o
-        prêmio SHFE de graça. Investigação ao vivo (2026-09-22): a Sina
-        CU0 == CU2611 (contrato principal REAL, flag is-main=1; OI 23.3k)
-        e o EM 113.cum é a série EMENDADA (nível ~0,4% diferente do
-        contrato cru, pct próprio consistente). Cadeia (mesma infra
-        validada do SC v6.8; cada fonte com cooldown próprio):
-          - Sina nf_CU0 [principal]: realtime-ish (sessão noturna 21:00-
-            01:00 BJT; a cotação "do dia" entra com a data do pregão
-            seguinte); f[8]=último, f[27]=昨结算 (settlement — base da
-            variação do dia, convenção chinesa)
-          - Eastmoney futsseapi 113_cum_qt [2º]: p=último, j=昨结算
-          - Eastmoney push2delay 113.cum [3º]: f43 na escala f152 (preço
-            puro — o f170 calcula vs limite, não serve pct)
-          - cache local, "(cache)" após FUT_STALE (10 min), expira 4 dias
-        US$/lb = CNY/t ÷ USDCNY ÷ 2204.62262 (lb/t) — USDCNY FRESH do
-        fetch_fx (3 fontes, ≤ 15 min); sem câmbio fresco: CNY/t cru
-        (nunca com taxa velha). Var % calculada em CNY (idêntica em US$:
-        a taxa é constante dentro do dia). Gráfico no clique: kline
-        diário 113.cum (== Sina kline CU0, conferido: fech. 22/09
-        111.320 nas duas) ÷ USDCNY ÷ lb, fallback no log local (US$/lb
-        desde a v7.3). Falha isolada das demais seções.
-  v8.0 (ESTA VERSAO, a pedido do usuário):
-      * NOVO — seção "BRASIL · YIELD GOVERNO (NOMINAL)": curva nominal
-        LTN/NTN em % a.a. (a do noticiário: 14,17% 10y). NÃO é a NTN-B
-        real do WGB (7,38% 10y) — bases DIFERENTES, não misturam; o
-        usuário escolheu SÓ a nominal. UMA linha exibida, com DROPDOWN
-        ▾ para selecionar o vencimento (3m/6m/9m/1a/2a/3a/5a/8a/10a;
-        seleção persiste no cache) + Δ do dia em PONTOS PERCENTUAIS
-        (não % relativo — yield não se lê em % de %) + rodapé com a
-        curva inteira. Posição: logo abaixo do CDS (Brasil c/ Brasil).
-      * Cadeia (5 degraus, cooldown por fonte, padrão v6.4):
-          - Investing tabela SSR /rates-bonds/brazil-government-bonds
-            (GET puro; cada <tr id="pair_N"> tem pid-N-last, -last_close,
-            -pc (Δ pp) e data epoch; vencimento do title 'Brazil
-            10-Year' — o SLUG DISCORDA do título no 8y ('brazil-6-
-            year-bond-yield' com title 'Brazil 8-Year'), por isso o
-            título manda)                                [principal]
-          - a mesma tabela no host m. (reserva de host)  [fallback 1]
-          - TradingEconomics /brazil/government-bond-yield (SÓ 10y — os
-            slugs 1y/2y/3y do TE são 404 genérico, validado; o Pchg do
-            TE em títulos É Δ pp: -0.02 == '0.02 percentage points
-            decrease' na própria descrição deles; data real do resumo
-            '... eased to 14.17% on September 22, 2026')  [fallback 2;
-            pulado quando o vencimento selecionado não é 10a]
-          - Investing página do instrumento (SSR __NEXT_DATA__, mesmo
-            padrão do CDS v5.8; bloco único com last/lastUpdateTime;
-            EOD/delayed — last pode ser o fech. anterior) [fallback 3]
-          - Investing API financialdata/historical (a MESMA do CDS
-            v7.1; linha de HOJE da série diária — conferido vivo:
-            1ª row do dia = 14.17)                        [fallback 4]
-          - cache local 4d (cobre fds), "(cache)" após 2 refetches.
-        pair IDs por vencimento fixados no código (capturados da
-        tabela ao vivo 23/09/2026: 3M 1052514, 6M 1052515, 9M 24023,
-        1Y 24024, 2Y 24025, 3Y 24026, 5Y 24027, 8Y 24028, 10Y 24029).
-      * Gráfico no clique: série diária da API historical (7D/1M/3M/
-        6M/1A), fallback no log local — que acumula TODOS os vencimentos
-        do dropdown a cada ciclo. Δ em pp (não %). Falha isolada das
-        demais seções.
-  v8.1 (ESTA VERSAO, a pedido do usuário):
-    * NOVO — seção "EUA · YIELD GOVERNO (TREASURY)": curva nominal UST
-      em % a.a. (a do noticiário: 10y ~5,12%). Só a nominal — TIPS/real
-      fica FORA (mesma regra da NTN-B no BR: bases não se misturam).
-      Vencimentos padrão de mercado: 1m/3m/6m/1a/2a/3a/5a/7a/10a/20a/
-      30a, MISTURANDO bills (≤1a, taxa de desconto), notes (2-10a) e
-      bonds (20-30a) como o noticiário — com o tipo (bill/note/bond) no
-      NOME do vencimento. UMA linha exibida, com DROPDOWN ▾ (seleção
-      persiste no cache como 'us_yield_sel') + Δ do dia em PONTOS
-      PERCENTUAIS + rodapé com a curva inteira. Posição: logo abaixo do
-      yield BR (Brasil com EUA). Default: 10a.
-    * Cadeia (6 degraus, cooldown por fonte, padrão v6.4; os nomes das
-      fontes têm prefixo US p/ não colidir com o cooldown do BR):
-          - Investing tabela SSR /rates-bonds/usa-government-bonds
-            (o path dos EUA é 'usa-…', NÃO 'us-…'; cada <tr id="pair_N">
-            tem pid-N-last, -pc (Δ pp) e -time; vencimento do title
-            'United States 10-Year' no <a> — o 20y tem slug 'us-20-year-
-            bond-yield' sem os pontos de 'u.s.-…' dos demais, por isso o
-            título manda; 2m e 4m existem na tabela e ficam FORA da
-            curva pedida)                                 [principal]
-          - a mesma tabela no host m.                    [fallback 1]
-          - TradingEconomics — SÓ os vencimentos com página própria
-            validados 23/09/2026: 3m ('3-month-bill-yield'), 6m ('6-
-            month-bill-yield'), 10a ('government-bond-yield' — o slug
-            '10-year-bond-yield' do TE é 404), 20a ('20-year-bond-
-            yield'), 30a ('30-year-bond-yield'); os demais são 404
-            genérico                                        [fallback 2]
-          - Investing página do instrumento (/rates-bonds/u.s.-10-year-
-            bond-yield, SSR __NEXT_DATA__, padrão CDS)     [fallback 3]
-          - Investing API financialdata/historical (linha de HOJE)  [4]
-          - FRED DGS* (Treasury CMT oficial, EOD; curva inteira numa
-            chamada fredgraph.csv: DGS1MO/DGS3MO/DGS6MO/DGS1/DGS2/
-            DGS3/DGS5/DGS7/DGS10/DGS20/DGS30; completa o que os degraus
-            de vencimento único não trouxeram, sem sobrescrever)  [5]
-          - cache local 4d (cobre fds), "(cache)" após 2 refetches.
-        pair IDs por vencimento fixados no código (capturados da tabela
-        ao vivo 23/09/2026: 1M 23697, 3M 23698, 6M 23699, 1Y 23700,
-        2Y 23701, 3Y 23702, 5Y 23703, 7Y 23704, 10Y 23705, 20Y 1161827,
-        30Y 23706).
-    * Gráfico no clique: série diária da API historical (7D/1M/3M/6M/1A)
-      com fallback FRED e no log local (que acumula TODOS os vencimentos
-      do dropdown a cada ciclo). Δ em pp. Falha isolada das demais seções.
-  v8.2 (ESTA VERSAO, a pedido do usuário):
-    * NOVO — seção "CÂMBIO · USD/BRL": linha visível com SÓ o valor do
-      dólar em reais ("US$ 1 = R$ 5,1526", mid, 4 decimais pt-BR), estilo
-      do spot do ouro. Posição: logo abaixo do OURO · SPOT. Não entra nas
-      derivações (fetch_fx continua como estava, intacto).
-    * fetch_usdbrl() SEPARADO com cadeia de 10 degraus — cada falha cai
-      AUTOMATICAMENTE no próximo degrau, e se o próximo falhar cai em
-      outro, até acabar; no fim cache 24h e senão "—". Mid = (compra+
-      venda)/2 ou (bid+ask)/2; fonte de 1 número usa o número direto.
-      Ordem validada ao vivo 24/09/2026 (intraday primeiro — o BCB/PTAX é
-      fechamento DIÁRIO e fica ~0,5% atrás do intraday em horário de
-      pregão; oficial entra como fallback):
-          1. awesomeapi (bid/ask; /json/last/USD-BRL, reserva /json/all)
-          2. Yahoo USDBRL=X (chart q2->q1; regularMarketPrice)
-          3. TradingEconomics /brazil/currency (scrape market_last)
-          4. floatrates (usd.json -> brl.rate)
-          5. currency-api (pages.dev FRESCO -> jsDelivr, que fica preso
-             na versão do pacote e serve cotação velha; reserva
-             1/brl.usd)
-          6. open.er-api.com (rates.BRL)
-          7. frankfurter.dev (rates.BRL; .app redireciona p/ .dev)
-          8. BCB SGS (10813 compra + 1 venda -> mid; api.bcb.gov.br)
-          9. Olinda PTAX (CotacaoDolarDia -> CotacaoDolarPeriodo ->
-             compra/venda -> mid)
-         10. BCB SOAP www3 (getUltimoValorVO séries 1+10813 -> mid)
-      Cooldown POR FONTE (padrão v6.4): fallback não anistia a fonte
-      morta. Refetch 90s. Também sai no --dump. Falha isolada das demais
-      seções.
-  v8.3 (ESTA VERSAO, a pedido do usuário):
-    * NOVO — BANDEJA DO SISTEMA (system tray): o widget agora SEMPRE inicia
-      minimizado na bandeja (topo do GNOME, extensão AppIndicators ativa) e
-      só aparece quando o usuário manda mostrar. Polling/cache/log seguem
-      rodando em segundo plano mesmo com a janela oculta.
-    * v8.3.1 — pump do loop GLib no _tick: o AppIndicator precisa do
-      despacho GLib para manter o registro SNI vivo; sem bombear, o ícone
-      sumia ~5s após o boot (set_status ACTIVE sozinho não segura). O pump
-      é main_context_iteration(False) — só despacha o pendente, nunca
-      bloqueia o Tk; falha aqui nunca quebra o widget.
-    * Implementação: AyatanaAppIndicator3 via GI (pacote do sistema,
-      gir1.2-ayatana-appindicator3 — zero dependência pip nova; stdlib do
-      widget continua intacto). Ícone: círculo dourado gerado com Pillow
-      (já instalado 10.2) em ~/.local/share/gold-widget/tray-gold.png,
-      com fallback para ícone do tema se o Pillow/geração falhar.
-    * Limitação REAL do Ayatana no GNOME (validada no ambiente): o clique
-      no ícone SEMPRE abre o menu — não há sinal de clique-esquerdo para
-      interceptar (por isso "clique alterna" virou item "Mostrar/Ocultar"
-      no menu, que é 100% confiável). Label ao lado do ícone mostra o
-      spot em BRL (R$/g, v8.4); título/tooltip mostra BRL + USD.
-    * Menu da bandeja (Gtk, thread-safe via GLib.idle_add): Mostrar/Ocultar
-      + Atualizar agora + Ver gráfico (mesmas entradas do menu da janela)
-      + Sair. O menu da JANELA (botão direito) ganha "Minimizar p/ bandeja".
-      Fechar/X continua encerrando (pedido do usuário: SÓ o item de menu
-      minimiza). Flag de fuga --show inicia visível (debug). Se o Ayatana
-      falhar por qualquer motivo, o app NUNCA quebra: loga e segue visível
-      como antes, com o item de menu tornando-se no-op seguro.
-  v8.4 (ESTA VERSAO, a pedido do usuário):
-    * CORREÇÃO — label da BANDEJA agora em BRL (R$/g, "R$ 714,32/g",
-      igual ao widget), não mais em USD. O USD só aparece no label se
-      LITERALMENTE todos os fallbacks do BRL falharem (goldprice.dev +
-      derivado USDxBRL + goldprice.org/BRL sem dado): aí mostra o USD
-      temporário ("US$ 4.266,16") até o BRL voltar.
-    * Tooltip/título da bandeja mantém USD+BRL mas INVERTE a ordem:
-      BRL primeiro ("R$ 714,32/g · US$ 4,266.16").
-    * Refresh da bandeja amarrado em TODO ciclo de poll (via
-      _tray_refresh_soon no fim do _poll_once_impl) + tick de 5 s
-      (_tray_refresh_tick) + _render: o valor da barra acompanha o
-      widget periodicamente, como o usuário exigiu.
-  v8.7 (ESTA VERSAO):
-    * CÂMBIO · USDT/BRL: o campo visível deixa de usar dólar fiat e passa
-      a cotar o par USDT/BRL (stablecoin) em exchanges, com valor
-      "1 USDT = R$ ...". Cadeia: Binance bookTicker (api + espelho
-      data-api) -> Bybit -> Bitget -> BitPreco; mid = (bid+ask)/2 ou
-      (buy+sell)/2; cooldown por fonte; cache 24h; se TODAS caírem, "—"
-      (nunca cai em fiat).
-    * Histórico do clique: Binance klines -> Bybit -> CoinGecko
-      (market_chart, precisão cheia) -> Bitget -> log local; o antigo
-      gráfico USD/BRL fiat foi aposentado junto com o campo.
-    * Fora do campo visível NADA muda: fetch_fx (USD/CNY, CNY/BRL) e as
-      derivações de ouro BRL, China e cobre continuam fiat (escopo
-      escolhido pelo usuário).
-  Fonte principal do spot: goldprice.dev. Stdlib apenas (tkinter+urllib).
-  """
+Histórico de versões: ver CHANGELOG.md.
+Fonte principal do spot: goldprice.dev. Stdlib apenas (tkinter+urllib).
+Poll de 90s (POOL_SECONDS) com cadeias de fallback por fonte/mercado:
+cooldown próprio por fonte e por seção, cache com idade máxima por
+seção e fast-path do spot antes das seções lentas (_poll_once_impl).
+"""
 
 import errno
 import fcntl
@@ -556,6 +19,8 @@ import re
 import sys
 import threading
 import time
+import copy
+import concurrent.futures as _cf
 import random
 import urllib.error
 import urllib.parse
@@ -586,6 +51,8 @@ except Exception:  # no display / sem tk
 API_URL       = "https://api.goldprice.dev/v1/prices"
 SYMBOLS       = ("XAU-USD-SPOT", "XAU-BRL-SPOT")   # busca USD e BRL
 POLL_SECONDS  = 90                                 # teto anônimo ~100 req/h por IP
+POLL_WORKERS  = 6                                  # threads do poll paralelo (seções lentas)
+POLL_DEADLINE = 150                                # teto (s) do ciclo paralelo; resto segue em background
 NET_TIMEOUT   = 8                                  # timeout de rede (s)
 PAXG_KLINES   = ("https://api.binance.com/api/v3/klines"
                  "?symbol=PAXGUSDT&interval=1d&limit=8")  # hoje + 7 dias (semana)
@@ -640,9 +107,11 @@ OLINDA_PER      = ("https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odat
                    "CotacaoDolarPeriodo(dataInicial=@dataInicial,"
                    "dataFinalCotacao=@dataFinalCotacao)"
                    "?@dataInicial='{d0}'&@dataFinalCotacao='{d1}'&$format=json")
-STATE_DIR     = os.path.expanduser("~/.local/share/gold-widget")
+STATE_DIR     = os.environ.get("GOLDWIDGET_STATE_DIR") \
+    or os.path.expanduser("~/.local/share/gold-widget")
 CACHE_FILE    = os.path.join(STATE_DIR, "last_price.json")
 LOG_FILE      = os.path.join(STATE_DIR, "widget.log")
+LOG_MAX_BYTES = 5 * 1024 * 1024      # rotaciona widget.log ao passar de 5 MB (mantém .1 e .2)
 # v8.4.1 — trava anti-instância-dupla: flock(LOCK_EX|LOCK_NB) neste arquivo.
 # O lock morre com o processo (inclusive SIGKILL): NUNCA fica stale.
 # SÓ a GUI segura o lock; --dump NUNCA trava (livre p/ teste/cron).
@@ -1097,6 +566,7 @@ DEUS_FRED_MAX_AGE = 7 * 86400          # CSV FRED rebaixa se >7d
 DEUS_FRED_IDS    = (("vix.csv", "VIXCLS"),
                     ("dgs10.csv", "DGS10"),
                     ("nco.csv", "CORALACBN"),
+                    ("sloos.csv", "DRTSCILM"),
                     ("oas.csv", "BAMLH0A0HYM2"),
                     ("ted.csv", "TEDRATE"))
 
@@ -2774,6 +2244,7 @@ def fetch_history(key, days=30, hist_log=None):
             pts, src = _hist_crb(days)
         elif base == "deus_rf":
             pts, src = _hist_deus(days)
+            note = "série mensal (1 ponto/mês)"
         else:
             raise ValueError(f"ativo desconhecido: {key}")
     except Exception as e:
@@ -2806,6 +2277,18 @@ def log(msg):
         os.makedirs(STATE_DIR, exist_ok=True)
         line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}\n"
         with _LOG_LOCK:
+            try:
+                if os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+                    for _n in (2, 1):
+                        _src = LOG_FILE if _n == 1 else LOG_FILE + ".1"
+                        _dst = LOG_FILE + f".{_n}"
+                        try:
+                            if os.path.exists(_src):
+                                os.replace(_src, _dst)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line)
     except Exception:
@@ -2936,44 +2419,52 @@ def _http_post_json(url, payload, headers=None, timeout=NET_TIMEOUT):
 # (teto 30 min). "429" em qualquer degrau da cadeia conta como falha
 # dupla (excesso de requisição pede pausa maior). Sucesso zera o estado.
 _RETRY = {}                              # key -> [next_try_ts, fails]
+_RETRY_LOCK = threading.Lock()           # pool do poll acessa _RETRY de várias threads
 
 def _due(key, rec, interval):
     """Hora de refetch: sem dado novo há `interval` E fora de cooldown."""
     if rec and time.time() - rec.get("ts", 0) < interval:
         return False
-    st = _RETRY.get(key)
-    return st is None or time.time() >= st[0]
+    with _RETRY_LOCK:
+        st = _RETRY.get(key)
+        return st is None or time.time() >= st[0]
 
 def _cooldown(key, interval, errs=""):
-    st = _RETRY.setdefault(key, [0.0, 0])
-    st[1] += 2 if "429" in errs else 1
-    wait = min(interval * (2 ** min(st[1], 6)), 1800)
-    wait += random.uniform(0, min(15, wait * 0.1))   # v6.4: jitter p/ não sincronizar polls
-    st[0] = time.time() + wait
+    with _RETRY_LOCK:
+        st = _RETRY.setdefault(key, [0.0, 0])
+        st[1] += 2 if "429" in errs else 1
+        wait = min(interval * (2 ** min(st[1], 6)), 1800)
+        wait += random.uniform(0, min(15, wait * 0.1))   # v6.4: jitter p/ não sincronizar polls
+        st[0] = time.time() + wait
     log(f"{key}: cadeia morta; cooldown {wait:.0f}s")
 
 def _cooldown_clear(key):
-    _RETRY.pop(key, None)
+    with _RETRY_LOCK:
+        _RETRY.pop(key, None)
 
 # v6.4 — backoff POR FONTE (não só por cadeia). Sucesso via fallback NÃO
 # pode zerar o castigo da fonte primária morta, senão o poll seguinte
 # martela o Yahoo banido de novo a cada ciclo e o ban nunca acaba.
 _SRC_RETRY = {}                           # src-name -> [next_try_ts, fails]
+_SRC_RETRY_LOCK = threading.Lock()
 
 def _src_due(name):
-    st = _SRC_RETRY.get(name)
-    return st is None or time.time() >= st[0]
+    with _SRC_RETRY_LOCK:
+        st = _SRC_RETRY.get(name)
+        return st is None or time.time() >= st[0]
 
 def _src_cooldown(name, interval, errs=""):
-    st = _SRC_RETRY.setdefault(name, [0.0, 0])
-    st[1] += 2 if "429" in errs else 1
-    wait = min(interval * (2 ** min(st[1], 6)), 1800)
-    wait += random.uniform(0, min(15, wait * 0.1))
-    st[0] = time.time() + wait
+    with _SRC_RETRY_LOCK:
+        st = _SRC_RETRY.setdefault(name, [0.0, 0])
+        st[1] += 2 if "429" in errs else 1
+        wait = min(interval * (2 ** min(st[1], 6)), 1800)
+        wait += random.uniform(0, min(15, wait * 0.1))
+        st[0] = time.time() + wait
     log(f"{name}: fonte em cooldown {wait:.0f}s")
 
 def _src_clear(name):
-    _SRC_RETRY.pop(name, None)
+    with _SRC_RETRY_LOCK:
+        _SRC_RETRY.pop(name, None)
 
 # v6.4 — throttle global do Yahoo (no máx. 1 req / 1,5s neste processo;
 # widget + gráficos + dumps disputam o mesmo IP).
@@ -3281,118 +2772,6 @@ def _fetch_yahoo_future(sym, url):
             "pct": (price / prev - 1.0) * 100.0,
             "name": m.get("shortName") or "", "src": "Yahoo", "ts": time.time()}
 
-def fetch_gc_yahoo_q1():
-    """Yahoo GC=F host primário (nome próprio p/ log legível)."""
-    return _fetch_yahoo_future("GC=F", YAHOO_GC_URL)
-
-def fetch_gc_yahoo_q2():
-    """Yahoo GC=F host reserva."""
-    return _fetch_yahoo_future("GC=F", YAHOO_GC_URL_Q2)
-
-def fetch_gc_fxempire():
-    """Fallback GC=F: FXEmpire ouro (CFD/Oanda, realtime). Blob
-    prices.gold no SSR de /commodities/gold (last/percentChange/
-    previousClose/high/low/lastUpdate). Pipeline independente do Yahoo."""
-    html = _http_get(FXE_GOLD_URL, {"User-Agent": BROWSER_UA},
-                     timeout=25).decode("utf-8", "replace")
-    i = html.find('"prices":{"gold":{')
-    if i < 0:
-        # fallback: qualquer segmento com "correspondingFutures":"gc"
-        i = html.find('"correspondingFutures":"gc"')
-        if i < 0:
-            raise ValueError("FXEmpire ouro sem blob")
-        i = max(0, i - 6000)
-    seg = html[i:i + 12000]
-    # extrai o objeto gold por balanceamento simples
-    j = seg.find("{", seg.find('"gold"') if '"gold"' in seg else 0)
-    if j < 0:
-        # plano B: regex direta nos campos
-        m = re.search(r'"last":\s*([0-9]+(?:\.[0-9]+)?)', seg)
-        if not m:
-            raise ValueError("FXEmpire ouro sem last")
-        price = float(m.group(1))
-        mp = re.search(r'"percentChange":\s*(-?[0-9]+(?:\.[0-9]+)?)', seg)
-        mc = re.search(r'"previousClose":\s*"?([0-9]+(?:\.[0-9]+)?)"?', seg)
-        mh = re.search(r'"high":\s*([0-9]+(?:\.[0-9]+)?)', seg)
-        ml = re.search(r'"low":\s*([0-9]+(?:\.[0-9]+)?)', seg)
-        mu = re.search(r'"lastUpdate":\s*"([^"]+)"', seg)
-        prev = float(mc.group(1)) if mc else None
-        pct = float(mp.group(1)) if mp else ((price / prev - 1.0) * 100.0 if prev else None)
-        return {"price": price, "pct": pct, "prev_close": prev,
-                "high": float(mh.group(1)) if mh else None,
-                "low": float(ml.group(1)) if ml else None,
-                "vendor_ts": mu.group(1) if mu else "",
-                "name": "Gold CFD", "src": "FXEmpire/Oanda", "ts": time.time()}
-    depth, k = 0, j
-    while k < len(seg):
-        if seg[k] == "{":
-            depth += 1
-        elif seg[k] == "}":
-            depth -= 1
-            if depth == 0:
-                break
-        k += 1
-    try:
-        q = json.loads(seg[j:k + 1])
-    except Exception:
-        raise ValueError("FXEmpire ouro JSON inválido")
-    price = _to_float(q.get("last"))
-    if not price or price <= 0 or price > 100000:
-        raise ValueError("FXEmpire ouro sem preço válido")
-    prev = _to_float(q.get("previousClose"))
-    pct = _to_float(q.get("percentChange"))
-    if pct is None and prev and prev > 0:
-        pct = (price / prev - 1.0) * 100.0
-    return {"price": price, "pct": pct, "prev_close": prev,
-            "high": _to_float(q.get("high")), "low": _to_float(q.get("low")),
-            "vendor_ts": q.get("lastUpdate") or "",
-            "name": "Gold CFD", "src": "FXEmpire/Oanda", "ts": time.time()}
-
-def fetch_gc_gporg():
-    """Fallback GC=F: goldprice.org (spot Londres, proxy do futuro)."""
-    g = fetch_goldprice_org("USD")
-    return {"price": g["price"], "prev_close": g.get("prev_close"),
-            "pct": g.get("pct"), "name": "Gold spot (proxy)",
-            "src": "goldprice.org", "ts": time.time()}
-
-def fetch_gc_sina():
-    """Fallback GC=F: Sina hf_XAU (spot Londres USD, proxy do futuro)."""
-    sina = fetch_sina()
-    r = (sina or {}).get("hf_XAU")
-    if not r or not r.get("price"):
-        raise ValueError("Sina hf_XAU sem preço")
-    return {"price": r["price"], "prev_close": r.get("prev_close"),
-            "pct": r.get("pct"), "name": "",
-            "src": "Sina hf_XAU (spot proxy)", "ts": time.time()}
-
-def fetch_gc_future():
-    """Futuro COMEX ouro contínuo (GC=F): rola sozinho p/ o contrato mais
-    líquido (dez/26; em nov/dez, fev/27). Cadeia (v6.4 PERFEITA):
-    Yahoo-q1 -> Yahoo-q2 -> FXEmpire -> TradingEconomics -> goldprice.org
-    -> Sina hf_XAU -> cache (a camada de cima mantém). Cada fonte tem
-    cooldown próprio: fallback que salva NÃO anistia a primária morta."""
-    cands = (
-        ("Yahoo-GC-q1", fetch_gc_yahoo_q1, GC_REFETCH),
-        ("Yahoo-GC-q2", fetch_gc_yahoo_q2, GC_REFETCH),
-        ("FXEmpire-GC", fetch_gc_fxempire, GC_REFETCH),
-        ("TE-GC", fetch_gc_te, GC_REFETCH),
-        ("GPorg-GC", fetch_gc_gporg, GC_REFETCH),
-        ("Sina-GC", fetch_gc_sina, GC_REFETCH),
-    )
-    errs = []
-    for name, fn, iv in cands:
-        if not _src_due(name):
-            errs.append(f"{name}: em cooldown")
-            continue
-        try:
-            r = fn()
-            _src_clear(name)
-            return r
-        except Exception as e:
-            errs.append(f"{name}: {e}")
-            _src_cooldown(name, iv, str(e))
-    raise RuntimeError("GC=F sem fonte viva (" + "; ".join(errs) + ")")
-
 def fetch_ho_yahoo():
     """Futuro NYMEX ULSD/diesel contínuo (HO=F) pelo chart do Yahoo —
     fonte principal, mesmo pipeline do GC=F."""
@@ -3533,11 +2912,6 @@ def _fetch_te_commodity(url, hi):
             "prev_close": (round(price - chg, 4) if chg else None),
             "day": day,
             "month": "", "src": "TradingEconomics", "ts": time.time()}
-
-def fetch_gc_te():
-    """Fallback do GC=F: scrape do SSR do Trading Economics (referência
-    internacional do ouro, USD/oz) — 2º degrau quando o Yahoo limita."""
-    return {**_fetch_te_commodity(TE_GC_URL, 100000), "ts": time.time()}
 
 def fetch_ho_future():
     """Futuro NYMEX ULSD/diesel (HO=F) em US$/gal. Cadeia (v6.4):
@@ -4746,143 +4120,140 @@ def _deus_dirs():
     return state_fred, pkg_fred
 
 
+_DEUS_DL_LOCK = threading.Lock()  # poll + popup de histórico: 1 download por vez
+
+
+def _deus_csv_ok(raw, sid):
+    """Valida o corpo baixado ANTES de sobrescrever o cache bom.
+
+    O FRED devolve HTML com HTTP 200 p/ id inválido (pág. de erro) — gravar
+    isso envenenaria o cache: load_fred abortaria em toda leitura seguinte.
+    Exige cabeçalho com observation_date + a coluna sid e linhas mínimas.
+    """
+    if not raw or not isinstance(raw, (bytes, bytearray)):
+        return False
+    head = bytes(raw[:4096])
+    return (sid.encode() in head
+            and (b"observation_date" in head or b"DATE" in head)
+            and bytes(raw).count(b"\n") >= 12)
+
+
 def _deus_ensure_fred():
     """Garante CSVs FRED em STATE_DIR/fred (snapshot + download semanal).
 
     1º copia do snapshot do pacote (data/fred/*.csv) se ausente;
     2º se o arquivo tem >DEUS_FRED_MAX_AGE, tenta rebaixar do FRED com
-    FRED_UA (sem BROWSER_UA, que pendura). Falha de rede mantém cache.
+    FRED_UA (sem BROWSER_UA, que pendura) — só grava se o corpo validar
+    (_deus_csv_ok); falha mantém o cache anterior. Serializado por lock
+    (poll e popup podem chamar ao mesmo tempo) com .tmp único por thread.
     Retorna o dir com os CSVs. Levanta se faltar obrigatório."""
     import shutil
-    state_fred, pkg_fred = _deus_dirs()
-    try:
-        os.makedirs(state_fred, exist_ok=True)
-    except Exception:
-        pass
-    for fname, sid in DEUS_FRED_IDS:
-        dst = os.path.join(state_fred, fname)
-        if not os.path.exists(dst):
-            src = os.path.join(pkg_fred, fname)
-            try:
-                if os.path.exists(src):
-                    shutil.copyfile(src, dst)
-            except Exception as e:
-                log(f"DEUS: snapshot {fname} não copiado ({e})")
-        # rebaixa se velho (opcionais e obrigatórios)
+    with _DEUS_DL_LOCK:
+        state_fred, pkg_fred = _deus_dirs()
         try:
-            st = os.stat(dst)
-            velho = (time.time() - st.st_mtime) > DEUS_FRED_MAX_AGE
+            os.makedirs(state_fred, exist_ok=True)
         except Exception:
-            velho = True
-        if velho:
+            pass
+        for fname, sid in DEUS_FRED_IDS:
+            dst = os.path.join(state_fred, fname)
+            if not os.path.exists(dst):
+                src = os.path.join(pkg_fred, fname)
+                try:
+                    if os.path.exists(src):
+                        shutil.copyfile(src, dst)
+                except Exception as e:
+                    log(f"DEUS: snapshot {fname} não copiado ({e})")
             try:
-                url = FRED_CSV_FMT.format(sid=sid)
-                raw = _http_get(url, {"User-Agent": FRED_UA}, timeout=20)
-                tmp = dst + ".tmp"
-                with open(tmp, "wb") as f:
-                    f.write(raw)
-                os.replace(tmp, dst)
-                log(f"DEUS: FRED {sid} atualizado")
-            except Exception as e:
-                log(f"DEUS: FRED {sid} sem atualizar ({e}); mantendo cache")
-    # obrigatórios precisam existir agora
-    for fname in ("vix.csv", "dgs10.csv", "nco.csv"):
-        if not os.path.exists(os.path.join(state_fred, fname)):
-            raise RuntimeError(f"DEUS sem {fname} (sem snapshot e sem rede)")
-    return state_fred
+                st = os.stat(dst)
+                velho = (time.time() - st.st_mtime) > DEUS_FRED_MAX_AGE
+            except Exception:
+                velho = True
+            if velho:
+                try:
+                    url = FRED_CSV_FMT.format(sid=sid)
+                    raw = _http_get(url, {"User-Agent": FRED_UA}, timeout=20)
+                    if not _deus_csv_ok(raw, sid):
+                        raise RuntimeError("corpo inválido (sem cabeçalho FRED)")
+                    tmp = f"{dst}.tmp{os.getpid()}.{threading.get_ident()}"
+                    with open(tmp, "wb") as f:
+                        f.write(raw)
+                    os.replace(tmp, dst)
+                    log(f"DEUS: FRED {sid} atualizado")
+                except Exception as e:
+                    log(f"DEUS: FRED {sid} sem atualizar ({e}); mantendo cache")
+        for fname in ("vix.csv", "dgs10.csv", "nco.csv"):
+            if not os.path.exists(os.path.join(state_fred, fname)):
+                raise RuntimeError(f"DEUS sem {fname} (sem snapshot e sem rede)")
+        return state_fred
 
 
 def _deus_compute(fred_dir):
-    """Computa a série RF mensal pura em memória via deus_freeze_rf.
+    """Série RF válida via motor único deus_freeze_rf.compute_from_dir.
 
-    Retorna (months, idx, n_mkt, n_sloos, n_solv, n_freeze, meta).
-    Nunca escreve CSV/SVG, nunca chama main() (que dá SystemExit)."""
+    Retorna (months, idx, n_mkt, n_sloos, n_solv, n_freeze, meta) — months
+    já sem warmup e sem o mês corrente parcial. O motor levanta SystemExit
+    p/ CSV faltante/corrompido (hábito do CLI); AQUI convertemos p/
+    RuntimeError: SystemExit é BaseException e escaparia do `except
+    Exception` do poll, matando a thread do loop em silêncio (provado:
+    sem oas.csv o v3.2 morria assim, sem log).
+    Nunca escreve CSV/SVG, nunca chama main()."""
     if _DEUS_MOD is None:
         raise RuntimeError("módulo deus_freeze_rf indisponível")
-    M = _DEUS_MOD
-    vix_d = M.load_fred(os.path.join(fred_dir, "vix.csv"), "VIXCLS")
-    vix_m = M.monthly_avg(vix_d)
-    opt_series = {}
-    for fname, col in (("oas.csv", "BAMLH0A0HYM2"),
-                       ("ted.csv", "TEDRATE")):
-        p = os.path.join(fred_dir, fname)
-        try:
-            dd = M.load_fred(p, col)
-            mm = M.monthly_avg(dd)
-            if len(mm) >= 12:
-                opt_series[col] = mm
-        except Exception:
-            continue
-    end_dt = datetime.strptime(sorted(vix_m)[-1][:7], "%Y-%m")
-    start_dt = datetime(2006, 1, 1)
-    sloos_m = M.anchor_series(M.SLOOS_ANCHORS, start_dt, end_dt)
-    nco_d = M.load_fred(os.path.join(fred_dir, "nco.csv"), "CORALACBN")
-    nco_m = M.quarterly_ffill_monthly(nco_d, start_dt, end_dt)
-    bk_m = M.anchor_series(M.BK_ANCHORS_RF, start_dt, end_dt)
-    distress_m = M.anchor_series(M.DISTRESS_ANCHORS_RF, start_dt, end_dt)
-    bvol_m = M.realized_bondvol(M.load_fred(os.path.join(fred_dir, "dgs10.csv"),
-                                            "DGS10"))
-    months = sorted(set(vix_m) & set(sloos_m) & set(nco_m) & set(bk_m)
-                    & set(distress_m) & set(bvol_m))
-    if len(months) < 200:
-        raise RuntimeError(f"DEUS meses insuficientes: {len(months)}")
-    n_vix = M.expanding_norm({k: vix_m[k] for k in months})
-    n_distress = M.expanding_norm({k: distress_m[k] for k in months})
-    n_bvol = M.expanding_norm({k: bvol_m[k] for k in months})
-    n_opts = [n_distress]
-    for col, mm in opt_series.items():
-        common = sorted(set(months) & set(mm))
-        if len(common) >= 12:
-            n_opts.append(M.expanding_norm({k: mm[k] for k in common}))
-    n_mkt = {}
-    for m in months:
-        base = [n_vix[m]] + [nn[m] for nn in n_opts if m in nn]
-        n_mkt[m] = M.W_BVOL * n_bvol[m] + (1.0 - M.W_BVOL) * (sum(base) / len(base))
-    n_sloos = M.expanding_norm({k: sloos_m[k] for k in months})
-    n_nco = M.expanding_norm({k: nco_m[k] for k in months})
-    n_bk = M.expanding_norm({k: bk_m[k] for k in months})
-    n_solv = {m: (n_nco[m] + n_bk[m]) / 2.0 for m in months}
-    n_freeze = {k: M.freeze_level(k, M.FREEZE_PERIODS) * 100.0 for k in months}
-    idx = M.combine(n_mkt, n_sloos, n_solv, n_freeze)
-    meta = {"vix_m": vix_m, "bvol_m": bvol_m, "nco_m": nco_m, "bk_m": bk_m,
-            "distress_m": distress_m, "sloos_m": sloos_m}
-    return months, idx, n_mkt, n_sloos, n_solv, n_freeze, meta
+    try:
+        r = _DEUS_MOD.compute_from_dir(fred_dir)
+    except SystemExit as e:
+        raise RuntimeError(f"DEUS dados FRED inválidos: {e}")
+    meta = dict(r["meta"])
+    meta["counts"] = r["counts"]
+    meta["parcial"] = r["partial_tail"] or ""
+    meta["sloos_src"] = r["sloos_src"]
+    return (r["months"], r["idx"], r["n_mkt"], r["n_sloos"], r["n_solv"],
+            r["n_freeze"], meta)
 
 
 def fetch_deus():
     """DEUS-Freeze RF atual: valor 0-100 + banda + decomposição.
 
     Cadeia: snapshot -> download semanal FRED -> computa em memória ->
-    cache 45d. Falha isolada das demais seções."""
+    cache 45d. Falha isolada das demais seções. O mês exibido é o último
+    COMPLETO (parcial vai em `parcial`, fora da leitura); `freeze_proj`
+    sinaliza freeze projetado e `value_sem_freeze` mostra a leitura sem
+    nenhum ponto de freeze (transparência p/ a projeção)."""
     fred_dir = _deus_ensure_fred()
     months, idx, n_mkt, n_sloos, n_solv, n_freeze, meta = _deus_compute(fred_dir)
     now = months[-1]
     v = float(idx[now])
     banda = _DEUS_MOD.band(v)
+    w_frz = getattr(_DEUS_MOD, "W_FREEZE", 0.35)
     return {"value": v, "banda": banda, "mes": now,
             "n_mkt": float(n_mkt[now]), "n_sloos": float(n_sloos[now]),
             "n_solv": float(n_solv[now]), "n_freeze": float(n_freeze[now]),
+            "freeze_proj": bool(_DEUS_MOD.freeze_is_projection(now)),
+            "value_sem_freeze": v - w_frz * float(n_freeze[now]),
+            "parcial": meta.get("parcial", ""),
             "vix": float(meta["vix_m"][now]),
             "nco": float(meta["nco_m"][now]),
-            "src": "FRED VIX/DGS10/NCO + Fed SLOOS + Courts",
+            "src": "FRED VIX/DGS10/NCO/SLOOS + Courts",
             "ts": time.time()}
 
 
 def _hist_deus(days):
     """Série mensal do DEUS p/ o gráfico (mensal -> ponto no dia 01).
 
-    days aqui recorta os últimos N pontos mensais (ex: 30 = ~30 meses).
-    Usa snapshot + rede como o preço; sem série cai no log local."""
+    `days` é a janela do popup (90D, 1A...): convertida honestamente p/
+    meses (round(days/30.44), mínimo 2) — antes o código usava days como
+    contagem de meses e o botão 90D desenhava 90 meses. Só meses válidos
+    (sem warmup, sem parcial). Sem série cai no log local via chamador."""
     fred_dir = _deus_ensure_fred()
     months, idx, _a, _b, _c, _d, _m = _deus_compute(fred_dir)
     pts = [(m + "-01", float(idx[m])) for m in months]
     pts.sort()
-    days = int(days)
-    need = 2 if days == 1 else days
+    need = max(2, int(round(int(days) / 30.44)))
     pts = pts[-need:] if len(pts) > need else pts
     if len(pts) < 2:
         raise ValueError("DEUS sem série suficiente")
     return pts, "DEUS-Freeze RF (FRED mensal)"
+
 
 def fetch_sina_future():
     """Futuro SHFE ouro (nf_AU0, contrato main) direto da Sina.
@@ -5679,7 +5050,7 @@ def save_cache(data):
         os.makedirs(STATE_DIR, exist_ok=True)
         tmp = CACHE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            json.dump(copy.deepcopy(data), f)
         os.replace(tmp, CACHE_FILE)     # atômico: crash no meio não corrompe
     except Exception as e:
         log(f"save_cache falhou: {e}")
@@ -5922,6 +5293,25 @@ def _tray_load_gi():
         return (_AI, _Gtk, _GLib), None
     except Exception as e:
         return None, e
+
+def _poll_simple_section(last, key, cd_key, refetch, max_age, etiqueta,
+                         evict_msg, fetch_fn):
+    """Padrão uniforme das seções do poll: busca se due (cooldown próprio
+    na falha) e poda do cache vencido. Nunca levanta — cada seção falha
+    isolada, como no poll sequencial original."""
+    rec = last.get(key)
+    if _due(cd_key, rec, refetch):
+        try:
+            last[key] = fetch_fn()
+            _cooldown_clear(cd_key)
+        except Exception as e:
+            log(f"{etiqueta} indisponível ({e}); mantendo cache")
+            _cooldown(cd_key, refetch, str(e))
+    rec = last.get(key)
+    if rec and time.time() - rec.get("ts", 0) > max_age:
+        last.pop(key, None)
+        log(evict_msg)
+
 
 class TrayController:
     """Dono do AppIndicator + menu Gtk. Toda ação chega ao app via
@@ -7314,317 +6704,172 @@ class GoldWidget:
         except Exception as e:
             log(f"commit early do spot falhou sem matar poll: {e}")
 
-        # ---- Cobre · COMEX HG=F (v7.2): intraday, refetch no máx.
-        #      1/5min; cadeia Yahoo -> FXEmpire -> TradingEconomics ->
-        #      cache; falha isolada das demais seções ----
-        cu = self.last.get("copper")
-        if _due("copper", cu, HG_REFETCH):
-            try:
-                self.last["copper"] = fetch_copper()
-                _cooldown_clear("copper")
-            except Exception as e:
-                log(f"cobre COMEX indisponível ({e}); mantendo cache")
-                _cooldown("copper", HG_REFETCH, str(e))
-        cu = self.last.get("copper")
-        if cu and time.time() - cu.get("ts", 0) > HG_MAX_AGE:
-            self.last.pop("copper", None)
-            log("cobre COMEX: cache >4 dias sem fonte; removido")
+        # ---- Seções lentas em paralelo (P1): cada seção já era isolada
+        #      (fetch próprio, cooldown próprio, cache com idade máxima);
+        #      agora rodam ao mesmo tempo — fonte pendurada (Investing /
+        #      OilPrice / FRED) não atrasa mais as outras nem o ciclo. O
+        #      spot já foi commitado acima (fast-path). Deadline global:
+        #      seção que não acabar no prazo segue em background e o
+        #      resultado entra no cache do ciclo seguinte; cada job
+        #      escreve só a própria chave de self.last.
+        def _job_yield_br():
+            _ysel = self.last.get("yield_sel")
+            if _ysel not in YIELD_MATS:
+                _ysel = YIELD_DEFAULT
+            yb = self.last.get("br_yield")
+            if _due("yield", yb, YIELD_REFETCH):
+                try:
+                    got = fetch_yield_br(_ysel)
+                    merged = dict((yb or {}).get("curve") or {})
+                    merged.update({m: r for m, r in got.items() if r.get("yield")})
+                    self.last["br_yield"] = {"curve": merged}
+                    _cooldown_clear("yield")
+                except Exception as e:
+                    log(f"yield Brasil indisponível ({e}); mantendo cache")
+                    _cooldown("yield", YIELD_REFETCH, str(e))
+            yb = self.last.get("br_yield")
+            if yb:
+                keep = {m: r for m, r in (yb.get("curve") or {}).items()
+                        if time.time() - r.get("ts", 0) <= YIELD_MAX_AGE}
+                if keep:
+                    yb["curve"] = keep
+                else:
+                    self.last.pop("br_yield", None)
+                    log("yield Brasil: cache >4 dias sem fonte; removido")
 
-        # ---- Cobre · SHFE CU0 (China, v7.3): intraday (sessão noturna
-        #      21h-1h BJT), refetch no máx. 1/5min; cadeia Sina ->
-        #      futsseapi -> push2delay -> cache; US$/lb = CNY/t ÷ USDCNY
-        #      ÷ 2204.62 (só câmbio fresco; sem câmbio: CNY/t cru);
-        #      falha isolada das demais seções ----
-        cuc = self.last.get("cu_shfe")
-        if _due("cu_shfe", cuc, CU_REFETCH):
-            try:
-                self.last["cu_shfe"] = fetch_cu_shfe(fx)
-                _cooldown_clear("cu_shfe")
-            except Exception as e:
-                log(f"cobre SHFE indisponível ({e}); mantendo cache")
-                _cooldown("cu_shfe", CU_REFETCH, str(e))
-        cuc = self.last.get("cu_shfe")
-        if cuc and time.time() - cuc.get("ts", 0) > CU_MAX_AGE:
-            self.last.pop("cu_shfe", None)
-            log("cobre SHFE: cache >4 dias sem fonte; removido")
+        def _job_yield_us():
+            _uysel = self.last.get("us_yield_sel")
+            if _uysel not in US_YIELD_MATS:
+                _uysel = US_YIELD_DEFAULT
+            uy = self.last.get("us_yield")
+            if _due("us_yield", uy, US_YIELD_REFETCH):
+                try:
+                    got = fetch_us_yield(_uysel)
+                    merged = dict((uy or {}).get("curve") or {})
+                    merged.update({m: r for m, r in got.items() if r.get("yield")})
+                    self.last["us_yield"] = {"curve": merged}
+                    _cooldown_clear("us_yield")
+                except Exception as e:
+                    log(f"yield EUA indisponível ({e}); mantendo cache")
+                    _cooldown("us_yield", US_YIELD_REFETCH, str(e))
+            uy = self.last.get("us_yield")
+            if uy:
+                keep = {m: r for m, r in (uy.get("curve") or {}).items()
+                        if time.time() - r.get("ts", 0) <= US_YIELD_MAX_AGE}
+                if keep:
+                    uy["curve"] = keep
+                else:
+                    self.last.pop("us_yield", None)
+                    log("yield EUA: cache >4 dias sem fonte; removido")
 
-        # ---- EUA · combustível (AAA, diário): falha isolada + refetch 1/h ----
-        uf = self.last.get("us_fuel")
-        if _due("fuel", uf, FUEL_REFETCH):
+        def _job_usdtbrl():
+            migrate_visible_fx_cache(self.last)   # aposenta o campo fiat antigo
+            ub = self.last.get("usdtbrl")
+            if _due("usdtbrl", ub, USDTBRL_REFETCH):
+                try:
+                    self.last["usdtbrl"] = fetch_usdtbrl()
+                    _cooldown_clear("usdtbrl")
+                except Exception as e:
+                    log(f"USDT/BRL indisponível ({e}); mantendo cache")
+                    _cooldown("usdtbrl", USDTBRL_REFETCH, str(e))
+            ub = self.last.get("usdtbrl")
             try:
-                self.last["us_fuel"] = fetch_us_fuel()
-                _cooldown_clear("fuel")
-            except Exception as e:
-                log(f"combustível EUA indisponível ({e}); mantendo cache")
-                _cooldown("fuel", FUEL_REFETCH, str(e))
-        # combustível: cache vence após 14 dias — evita preço velho na tela
-        uf = self.last.get("us_fuel")
-        if uf and time.time() - uf.get("ts", 0) > FUEL_MAX_AGE:
-            self.last.pop("us_fuel", None)
-            log("combustível EUA: cache >14 dias sem fonte; removido")
+                _ub_ts = float((ub or {}).get("ts", 0) or 0)
+            except Exception:
+                _ub_ts = 0
+            if isinstance(ub, dict) and (ub.get("rate") is None
+                       or time.time() - _ub_ts > USDTBRL_MAX_AGE):
+                self.last.pop("usdtbrl", None)
+                log("USDT/BRL: cache >24h sem fonte; removido")
 
-        # ---- Brasil · CDS 5 anos (v5.7): dado lento, cadência própria ----
-        cds = self.last.get("cds_br")
-        if _due("cds", cds, CDS_POLL_SECONDS):
-            try:
-                self.last["cds_br"] = fetch_cds_br()
-                _cooldown_clear("cds")
-            except Exception as e:
-                log(f"CDS Brasil indisponível ({e}); mantendo cache")
-                _cooldown("cds", CDS_POLL_SECONDS, str(e))
-        cds = self.last.get("cds_br")
-        if cds and time.time() - cds.get("ts", 0) > CDS_MAX_AGE:
-            self.last.pop("cds_br", None)
-            log("CDS Brasil: cache >7 dias sem fonte; removido")
-
-        # ---- EUA · CDS NVIDIA 5A (indicativo, CNBC) ----
-        nvda = self.last.get("nvda_cds")
-        if _due("nvda_cds", nvda, NVDA_CDS_POLL_SECONDS):
-            try:
-                self.last["nvda_cds"] = fetch_nvda_cds()
-                _cooldown_clear("nvda_cds")
-            except Exception as e:
-                log(f"CDS NVDA indisponível ({e}); mantendo cache")
-                _cooldown("nvda_cds", NVDA_CDS_POLL_SECONDS, str(e))
-        nvda = self.last.get("nvda_cds")
-        if nvda and time.time() - nvda.get("ts", 0) > NVDA_CDS_MAX_AGE:
-            self.last.pop("nvda_cds", None)
-            log("CDS NVDA: cache >7 dias sem fonte; removido")
-
-        # ---- Brasil · Yield nominal (v8.0): refetch no máx. 1/15min;
-        #      cadeia Investing-tabela (www/m.) -> TE 10y -> instrumento ->
-        #      API historical -> cache; MESCLA por vencimento (rec fresco
-        #      substitui o mesmo vencimento, os outros ficam de cache);
-        #      falha isolada das demais seções ----
-        _ysel = self.last.get("yield_sel")
-        if _ysel not in YIELD_MATS:
-            _ysel = YIELD_DEFAULT
-        yb = self.last.get("br_yield")
-        if _due("yield", yb, YIELD_REFETCH):
-            try:
-                got = fetch_yield_br(_ysel)
-                merged = dict((yb or {}).get("curve") or {})
-                merged.update({m: r for m, r in got.items() if r.get("yield")})
-                self.last["br_yield"] = {"curve": merged}
-                _cooldown_clear("yield")
-            except Exception as e:
-                log(f"yield Brasil indisponível ({e}); mantendo cache")
-                _cooldown("yield", YIELD_REFETCH, str(e))
-        yb = self.last.get("br_yield")
-        if yb:
-            keep = {m: r for m, r in (yb.get("curve") or {}).items()
-                    if time.time() - r.get("ts", 0) <= YIELD_MAX_AGE}
-            if keep:
-                yb["curve"] = keep
-            else:
-                self.last.pop("br_yield", None)
-                log("yield Brasil: cache >4 dias sem fonte; removido")
-
-        # ---- EUA · Yield Treasury (v8.1): refetch no máx. 1/15min;
-        #      cadeia Investing-tabela (www/m.) -> TE -> instrumento ->
-        #      API historical -> FRED (completa a curva) -> cache;
-        #      MESCLA por vencimento (rec fresco substitui o mesmo
-        #      vencimento, os outros ficam de cache); falha isolada ----
-        _uysel = self.last.get("us_yield_sel")
-        if _uysel not in US_YIELD_MATS:
-            _uysel = US_YIELD_DEFAULT
-        uy = self.last.get("us_yield")
-        if _due("us_yield", uy, US_YIELD_REFETCH):
-            try:
-                got = fetch_us_yield(_uysel)
-                merged = dict((uy or {}).get("curve") or {})
-                merged.update({m: r for m, r in got.items() if r.get("yield")})
-                self.last["us_yield"] = {"curve": merged}
-                _cooldown_clear("us_yield")
-            except Exception as e:
-                log(f"yield EUA indisponível ({e}); mantendo cache")
-                _cooldown("us_yield", US_YIELD_REFETCH, str(e))
-        uy = self.last.get("us_yield")
-        if uy:
-            keep = {m: r for m, r in (uy.get("curve") or {}).items()
-                    if time.time() - r.get("ts", 0) <= US_YIELD_MAX_AGE}
-            if keep:
-                uy["curve"] = keep
-            else:
-                self.last.pop("us_yield", None)
-                log("yield EUA: cache >4 dias sem fonte; removido")
-
-        # ---- NYMEX · Diesel HO=F (v6.1): refetch no máx. 1/5min; falha
-        #      isolada (Yahoo -> FXEmpire -> TradingEconomics -> cache) ----
-        ho = self.last.get("ho_fut")
-        if _due("ho", ho, HO_REFETCH):
-            try:
-                self.last["ho_fut"] = fetch_ho_future()
-                _cooldown_clear("ho")
-            except Exception as e:
-                log(f"diesel NYMEX indisponível ({e}); mantendo cache")
-                _cooldown("ho", HO_REFETCH, str(e))
-        ho = self.last.get("ho_fut")
-        if ho and time.time() - ho.get("ts", 0) > HO_MAX_AGE:
-            self.last.pop("ho_fut", None)
-            log("diesel NYMEX: cache >4 dias sem fonte; removido")
-
-        # ---- Rússia · Crude Urals (v6.2): dado 1-2 dias atrasado,
-        #      refetch no máx. 1/h; falha isolada (tabela -> freewidgets
-        #      -> cache) ----
-        ur = self.last.get("urals")
-        if _due("urals", ur, URALS_REFETCH):
-            try:
-                self.last["urals"] = fetch_urals()
-                _cooldown_clear("urals")
-            except Exception as e:
-                log(f"crude Urals indisponível ({e}); mantendo cache")
-                _cooldown("urals", URALS_REFETCH, str(e))
-
-        # ---- Brent · benchmark global (v6.3): intraday, refetch no
-        #      máx. 1/5min; cadeia Yahoo -> FXEmpire -> OilPrice ->
-        #      freewidgets -> cache; falha isolada das demais seções ----
-        br = self.last.get("brent")
-        if _due("brent", br, BRENT_REFETCH):
-            try:
-                self.last["brent"] = fetch_brent()
-                _cooldown_clear("brent")
-            except Exception as e:
-                log(f"brent indisponível ({e}); mantendo cache")
-                _cooldown("brent", BRENT_REFETCH, str(e))
-        br = self.last.get("brent")
-        if br and time.time() - br.get("ts", 0) > BRENT_MAX_AGE:
-            self.last.pop("brent", None)
-            log("brent: cache >4 dias sem fonte; removido")
-
-        # ---- China · Crude SC (v6.8): intraday (sessão noturna), refetch
-        #      no máx. 1/5min; cadeia Sina -> futsseapi -> push2delay ->
-        #      cache; conversão US$/bbl só com câmbio fresco; falha isolada
-        sc = self.last.get("sc_fut")
-        if _due("sc", sc, SC_REFETCH):
-            try:
-                self.last["sc_fut"] = fetch_sc(fx)
-                _cooldown_clear("sc")
-            except Exception as e:
-                log(f"crude SC indisponível ({e}); mantendo cache")
-                _cooldown("sc", SC_REFETCH, str(e))
-        sc = self.last.get("sc_fut")
-        if sc and time.time() - sc.get("ts", 0) > SC_MAX_AGE:
-            self.last.pop("sc_fut", None)
-            log("crude SC: cache >4 dias sem fonte; removido")
-
-        # ---- Emirados · Crude Murban (v6.9): avaliação ADNOC com delay,
-        #      refetch no máx. 1/h; cadeia tabela -> freewidgets -> cache;
-        #      falha isolada das demais seções ----
-        mu = self.last.get("murban")
-        if _due("murban", mu, MURBAN_REFETCH):
-            try:
-                self.last["murban"] = fetch_murban()
-                _cooldown_clear("murban")
-            except Exception as e:
-                log(f"crude Murban indisponível ({e}); mantendo cache")
-                _cooldown("murban", MURBAN_REFETCH, str(e))
-        mu = self.last.get("murban")
-        if mu and time.time() - mu.get("ts", 0) > MURBAN_MAX_AGE:
-            self.last.pop("murban", None)
-            log("crude Murban: cache >7 dias sem fonte; removido")
-        ur = self.last.get("urals")
-        if ur and time.time() - ur.get("ts", 0) > URALS_MAX_AGE:
-            self.last.pop("urals", None)
-            log("crude Urals: cache >7 dias sem fonte; removido")
-
-        # ---- Fertilizante · Uréia (v6.6): 2 linhas independentes (spot +
-        #      CFR Brasil), refetch no máx. 1/h, falha isolada uma da outra
-        #      (TE -> TV -> Pink -> cache / Yahoo-UFB -> TV -> cache) ----
-        um = self.last.get("urea_me")
-        if _due("urea_me", um, UREA_REFETCH):
-            try:
-                self.last["urea_me"] = fetch_urea_me()
-                _cooldown_clear("urea_me")
-            except Exception as e:
-                log(f"uréia (spot) indisponível ({e}); mantendo cache")
-                _cooldown("urea_me", UREA_REFETCH, str(e))
-        um = self.last.get("urea_me")
-        if um and time.time() - um.get("ts", 0) > UREA_MAX_AGE:
-            self.last.pop("urea_me", None)
-            log("uréia (spot): cache >14 dias sem fonte; removido")
-        ub = self.last.get("urea_br")
-        if _due("urea_br", ub, UREA_REFETCH):
-            try:
-                self.last["urea_br"] = fetch_urea_br()
-                _cooldown_clear("urea_br")
-            except Exception as e:
-                log(f"uréia CFR Brasil indisponível ({e}); mantendo cache")
-                _cooldown("urea_br", UREA_REFETCH, str(e))
-        ub = self.last.get("urea_br")
-        if ub and time.time() - ub.get("ts", 0) > UREA_MAX_AGE:
-            self.last.pop("urea_br", None)
-            log("uréia CFR Brasil: cache >14 dias sem fonte; removido")
-
-        # ---- Enxofre · spot CN (v6.7): diário, refetch no máx. 1/h;
-        #      cadeia TE -> SunSirs -> cache; conversão US$/t só com
-        #      câmbio fresco (sem câmbio: mostra CNY/t cru) ----
-        sf = self.last.get("sulfur")
-        if _due("sulfur", sf, SULFUR_REFETCH):
-            try:
-                self.last["sulfur"] = fetch_sulfur(fx)
-                _cooldown_clear("sulfur")
-            except Exception as e:
-                log(f"enxofre indisponível ({e}); mantendo cache")
-                _cooldown("sulfur", SULFUR_REFETCH, str(e))
-        sf = self.last.get("sulfur")
-        if sf and time.time() - sf.get("ts", 0) > SULFUR_MAX_AGE:
-            self.last.pop("sulfur", None)
-            log("enxofre: cache >14 dias sem fonte; removido")
-
-        # ---- ÍNDICES · CRB Excess Return (v8.5): diário/delayed, refetch
-        #      15min; cadeia pura 418 Investing-www -> m. -> API -> HistSSR
-        #      -> cache 7d; Yahoo/TE/DBC FORA (404/base 539/ETF) ----
-        cb = self.last.get("crb")
-        if _due("crb", cb, CRB_REFETCH):
-            try:
-                self.last["crb"] = fetch_crb()
-                _cooldown_clear("crb")
-            except Exception as e:
-                log(f"CRB indisponível ({e}); mantendo cache")
-                _cooldown("crb", CRB_REFETCH, str(e))
-        cb = self.last.get("crb")
-        if cb and time.time() - cb.get("ts", 0) > CRB_MAX_AGE:
-            self.last.pop("crb", None)
-            log("CRB: cache >7 dias sem fonte; removido")
-
-        # ---- CRÉDITO · DEUS-FREEZE RF v3.2 (v8.5): mensal, refetch 6h;
-        #      snapshot data/fred + download semanal FRED -> computa em
-        #      memória -> cache 45d; falha isolada das demais seções ----
-        dx = self.last.get("deus_rf")
-        if _due("deus_rf", dx, DEUS_REFETCH):
-            try:
-                self.last["deus_rf"] = fetch_deus()
-                _cooldown_clear("deus_rf")
-            except Exception as e:
-                log(f"DEUS indisponível ({e}); mantendo cache")
-                _cooldown("deus_rf", DEUS_REFETCH, str(e))
-        dx = self.last.get("deus_rf")
-        if dx and time.time() - dx.get("ts", 0) > DEUS_MAX_AGE:
-            self.last.pop("deus_rf", None)
-            log("DEUS: cache >45 dias sem fonte; removido")
-
-        # ---- Câmbio · USDT/BRL (v8.7): refetch 90s; cadeia 4 exchanges
-        #      (Binance -> Bybit -> Bitget -> BitPreco); falha da cadeia
-        #      mantém cache ≤24h; NUNCA cai em dólar fiat ----
-        migrate_visible_fx_cache(self.last)   # aposenta o campo fiat antigo
-        ub = self.last.get("usdtbrl")
-        if _due("usdtbrl", ub, USDTBRL_REFETCH):
-            try:
-                self.last["usdtbrl"] = fetch_usdtbrl()
-                _cooldown_clear("usdtbrl")
-            except Exception as e:
-                log(f"USDT/BRL indisponível ({e}); mantendo cache")
-                _cooldown("usdtbrl", USDTBRL_REFETCH, str(e))
-        ub = self.last.get("usdtbrl")
+        _jobs = [
+            ("copper", lambda: _poll_simple_section(
+                self.last, "copper", "copper", HG_REFETCH, HG_MAX_AGE,
+                "cobre COMEX", "cobre COMEX: cache >4 dias sem fonte; removido",
+                lambda: fetch_copper())),
+            ("cu_shfe", lambda: _poll_simple_section(
+                self.last, "cu_shfe", "cu_shfe", CU_REFETCH, CU_MAX_AGE,
+                "cobre SHFE", "cobre SHFE: cache >4 dias sem fonte; removido",
+                lambda: fetch_cu_shfe(fx))),
+            ("fuel", lambda: _poll_simple_section(
+                self.last, "us_fuel", "fuel", FUEL_REFETCH, FUEL_MAX_AGE,
+                "combustível EUA",
+                "combustível EUA: cache >14 dias sem fonte; removido",
+                lambda: fetch_us_fuel())),
+            ("cds", lambda: _poll_simple_section(
+                self.last, "cds_br", "cds", CDS_POLL_SECONDS, CDS_MAX_AGE,
+                "CDS Brasil", "CDS Brasil: cache >7 dias sem fonte; removido",
+                lambda: fetch_cds_br())),
+            ("nvda_cds", lambda: _poll_simple_section(
+                self.last, "nvda_cds", "nvda_cds", NVDA_CDS_POLL_SECONDS,
+                NVDA_CDS_MAX_AGE, "CDS NVDA",
+                "CDS NVDA: cache >7 dias sem fonte; removido",
+                lambda: fetch_nvda_cds())),
+            ("yield", _job_yield_br),
+            ("us_yield", _job_yield_us),
+            ("ho", lambda: _poll_simple_section(
+                self.last, "ho_fut", "ho", HO_REFETCH, HO_MAX_AGE,
+                "diesel NYMEX", "diesel NYMEX: cache >4 dias sem fonte; removido",
+                lambda: fetch_ho_future())),
+            ("urals", lambda: _poll_simple_section(
+                self.last, "urals", "urals", URALS_REFETCH, URALS_MAX_AGE,
+                "crude Urals", "crude Urals: cache >7 dias sem fonte; removido",
+                lambda: fetch_urals())),
+            ("brent", lambda: _poll_simple_section(
+                self.last, "brent", "brent", BRENT_REFETCH, BRENT_MAX_AGE,
+                "brent", "brent: cache >4 dias sem fonte; removido",
+                lambda: fetch_brent())),
+            ("sc", lambda: _poll_simple_section(
+                self.last, "sc_fut", "sc", SC_REFETCH, SC_MAX_AGE,
+                "crude SC", "crude SC: cache >4 dias sem fonte; removido",
+                lambda: fetch_sc(fx))),
+            ("murban", lambda: _poll_simple_section(
+                self.last, "murban", "murban", MURBAN_REFETCH, MURBAN_MAX_AGE,
+                "crude Murban", "crude Murban: cache >7 dias sem fonte; removido",
+                lambda: fetch_murban())),
+            ("urea_me", lambda: _poll_simple_section(
+                self.last, "urea_me", "urea_me", UREA_REFETCH, UREA_MAX_AGE,
+                "uréia (spot)", "uréia (spot): cache >14 dias sem fonte; removido",
+                lambda: fetch_urea_me())),
+            ("urea_br", lambda: _poll_simple_section(
+                self.last, "urea_br", "urea_br", UREA_REFETCH, UREA_MAX_AGE,
+                "uréia CFR Brasil",
+                "uréia CFR Brasil: cache >14 dias sem fonte; removido",
+                lambda: fetch_urea_br())),
+            ("sulfur", lambda: _poll_simple_section(
+                self.last, "sulfur", "sulfur", SULFUR_REFETCH, SULFUR_MAX_AGE,
+                "enxofre", "enxofre: cache >14 dias sem fonte; removido",
+                lambda: fetch_sulfur(fx))),
+            ("crb", lambda: _poll_simple_section(
+                self.last, "crb", "crb", CRB_REFETCH, CRB_MAX_AGE,
+                "CRB", "CRB: cache >7 dias sem fonte; removido",
+                lambda: fetch_crb())),
+            ("deus_rf", lambda: _poll_simple_section(
+                self.last, "deus_rf", "deus_rf", DEUS_REFETCH, DEUS_MAX_AGE,
+                "DEUS", "DEUS: cache >45 dias sem fonte; removido",
+                lambda: fetch_deus())),
+            ("usdtbrl", _job_usdtbrl),
+        ]
         try:
-            _ub_ts = float((ub or {}).get("ts", 0) or 0)
-        except Exception:
-            _ub_ts = 0
-        if isinstance(ub, dict) and (ub.get("rate") is None
-                   or time.time() - _ub_ts > USDTBRL_MAX_AGE):
-            self.last.pop("usdtbrl", None)
-            log("USDT/BRL: cache >24h sem fonte; removido")
+            _ex = _cf.ThreadPoolExecutor(max_workers=POLL_WORKERS,
+                                         thread_name_prefix="gw-poll")
+            try:
+                _futs = {_ex.submit(_fn): _nm for _nm, _fn in _jobs}
+                _done, _pend = _cf.wait(_futs, timeout=POLL_DEADLINE)
+                if _pend:
+                    log(f"poll: seções além do deadline de {POLL_DEADLINE}s "
+                        f"(seguem em background): "
+                        f"{sorted(_futs[_f] for _f in _pend)}")
+            finally:
+                _ex.shutdown(wait=False)
+        except Exception as e:
+            log(f"poll paralelo indisponível ({e}); rodando sequencial")
+            for _nm, _fn in _jobs:
+                try:
+                    _fn()
+                except Exception as _e:
+                    log(f"seção {_nm} falhou no fallback sequencial: {_e}")
+
 
         # Re-commit final (idempotente com o early): garante ts/baseline
         # mesmo se fx mudou durante as seções lentas. Nunca levanta.
@@ -7805,7 +7050,7 @@ class GoldWidget:
 
     def _render(self):
         try:
-            data = self.last or {}
+            data = dict(self.last or {})
         except Exception:
             data = {}
         try:
@@ -7949,7 +7194,7 @@ class GoldWidget:
             pass
 
     def _render_sub(self):
-        data = self.last or {}
+        data = dict(self.last or {})
         try:
             bid, ask = data.get("usd_bid"), data.get("usd_ask")
         except Exception:
@@ -7999,23 +7244,6 @@ class GoldWidget:
                 self.l_usdtbrl.config(text="—")
             except Exception:
                 pass
-
-    # ------------------ exibição · seção FUTURO COMEX (v5.6) --------------
-    def _fut_label(self, rec=None):
-        return "GC=F (removido)"
-
-    def _render_fut(self):
-        return
-
-    # --------------------- exibição · seção CHINA (v5) --------------------
-    def _china_rows(self):
-        return []
-
-    def _render_china(self):
-        return
-
-    def _render_china_sub(self):
-        return
 
     # ----------------- exibição · seção COBRE (v7.2/v7.3) ------------------
     # 2 linhas na MESMA seção: COMEX HG=F (US$/lb) e SHFE CU0 (US$/lb,
@@ -9349,7 +8577,10 @@ class GoldWidget:
             nome = f"DEUS {d.get('mes', '')} · {d.get('banda', '')}"
             if d.get("ts") and time.time() - d["ts"] > DEUS_REFETCH * 2:
                 nome += " · (cache)"
-            rows.append((("r", nome), f"{d['value']:.0f}", None))
+            _fg = {"CALMO": UP_COLOR, "ATEN\u00c7\u00c3O": TITLE,
+                   "TRAVA": "#e8a33d", "QUEBRA": DOWN_COLOR}.get(
+                       d.get("banda", ""), TXT_USD)
+            rows.append((("r", nome), f"{d['value']:.0f}", _fg))
         return rows
 
     def _render_deus(self):
@@ -9391,7 +8622,7 @@ class GoldWidget:
             if ref[0] == "h":
                 continue
             _, lp, lv = ref[1], ref[2], ref[3]
-            lp.config(text=r[1], fg=TXT_USD)
+            lp.config(text=r[1], fg=r[2] or TXT_USD)
             lv.config(text="")
 
     def _render_deus_sub(self):
@@ -9402,14 +8633,26 @@ class GoldWidget:
             if d.get("mes"):
                 p.append(str(d["mes"]))
             if d.get("ts"):
-                p.append(f"há {max(0, int(time.time() - d['ts']))}s")
+                _s = max(0, int(time.time() - d["ts"]))
+                p.append(f"há {_s}s" if _s < 60 else
+                         f"há {_s // 60}min" if _s < 3600 else
+                         f"há {_s // 3600}h{(_s % 3600) // 60:02d}")
+            _M = _DEUS_MOD
+            _w = {"n_mkt": getattr(_M, "W_MKT", 0.25) if _M else 0.25,
+                  "n_sloos": getattr(_M, "W_SLOOS", 0.15) if _M else 0.15,
+                  "n_solv": getattr(_M, "W_SOLV", 0.25) if _M else 0.25,
+                  "n_freeze": getattr(_M, "W_FREEZE", 0.35) if _M else 0.35}
             decomp = []
             for k, lbl in (("n_mkt", "mkt"), ("n_sloos", "sloos"),
                            ("n_solv", "solv"), ("n_freeze", "frz")):
                 if d.get(k) is not None:
-                    decomp.append(f"{lbl} {d[k]:.0f}")
+                    _tag = " proj" if (k == "n_freeze"
+                                       and d.get("freeze_proj")) else ""
+                    decomp.append(f"{lbl}{_tag} +{_w[k] * d[k]:.1f}")
             if decomp:
                 p.append(" · ".join(decomp))
+            if d.get("parcial"):
+                p.append(f"{d['parcial']} parcial fora")
             parts.append(" · ".join(p))
         self.l_deus_sub.config(text="  ·  ".join(parts), fg=TXT_DIM)
 

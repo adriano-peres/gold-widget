@@ -158,7 +158,7 @@ Toda fonte tem plano B (e C, D...). Se uma responde erro **ou responde sem dado*
 | **Uréia CFR Brasil** (US$/t) | Yahoo `UFB=F` (CBOT/CME "Urea Granular CFR Brazil", q1→q2) → TradingView `CBOT:UFB1!` → cache 14d | 1 h | 14 dias |
 | **Enxofre spot CN** (CNY/t → US$/t) | TradingEconomics `/commodity/sulfur` → SunSirs (tabela diária; anti-bot `HW_CHECK` replicado em 2 GETs) → cache 14d; US$/t só com USDCNY fresco | 1 h | 14 dias |
 | **TR/CC CRB Excess Return** (pts) | Investing SSR `thomson-reuters---jefferies-crb` (www → m., bloco `indexStore`, `lastClose` corrompido: prev = last − change) → Investing API historical (pair `39972`, linha de hoje) → Investing SSR `historical-data` → cache 7d. Yahoo sem símbolo (404), TE/Bloomberg outra base (539/535) e DBC é ETF (US$ 32): fora da cadeia por decisão | 15 min | 7 dias |
-| **Crédito · DEUS-Freeze RF** (0-100) | Snapshot `data/fred/*.csv` (vix/dgs10/nco/oas/ted) → download semanal FRED com `FRED_UA` → computa em memória via `deus_freeze_rf.py` (`expanding_norm` causal, sem look-ahead) → cache 45d. Sem rede usa snapshot. Trava anti-agência: `DBAA/DAAA`/Fitch/Moody's nunca entram | 6 h | 45 dias |
+| **Crédito · DEUS-Freeze RF** (0-100) | Snapshot `data/fred/*.csv` (vix/dgs10/nco/sloos/oas/ted) → download semanal FRED com `FRED_UA` (corpo validado antes de gravar) → computa em memória via `deus_freeze_rf.compute_from_dir` (v3.3: `expanding_norm` causal; âncoras em step sem interpolação; NCO com lag de publicação de 4m e SLOOS real `DRTSCILM` com lag de 1m; série válida após 24m de warmup; mês corrente parcial fora da leitura; freeze projetado sinalizado na UI com taper mensal) → cache 45d. Sem rede usa snapshot. Trava anti-agência: `DBAA/DAAA`/Fitch/Moody's nunca entram | 6 h | 45 dias |
 
 Notas de robustez:
 
@@ -293,7 +293,7 @@ UREIA SPOT [TradingEconomics]: 459.00 US$/t (-0.22%)
 UREIA CFR BRASIL [TradingView]: 475.00 US$/t (—)
 ENXOFRE SPOT CN [TradingEconomics]: 1,145.55 US$/t (+0.00%, cru CNY 7,752.33, USDCNY 6.7674)
 CRB EXCESS RETURN [Investing.com]: 418.54 pts (-1.13%, Δ -4.79, dado 2026-09-25)
-DEUS-FREEZE RF [FRED VIX/DGS10/NCO + Fed SLOOS + Courts]: 44.9 ATENÇÃO (2026-10 · mkt 45 · sloos 16 · solv 27 · frz 70)
+DEUS-FREEZE RF [FRED VIX/DGS10/NCO/SLOOS + Courts]: 50.7 ATENÇÃO (2026-11 · mkt 68 · sloos 42 · solv 26 · frz 60)
 ```
 
 *(valores de uma execução real; mudam a cada chamada)*

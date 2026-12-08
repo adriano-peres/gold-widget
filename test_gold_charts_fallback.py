@@ -13,6 +13,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+import os as _os, tempfile as _tf
+_os.environ.setdefault("GOLDWIDGET_STATE_DIR",
+                       _tf.mkdtemp(prefix="gw-test-state-"))
 import gold_widget as gw
 
 LIVE = "--live" in sys.argv

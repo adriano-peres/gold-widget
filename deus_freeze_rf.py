@@ -3,6 +3,13 @@
 """
 DEUS-Freeze RF v3.2 — RATING-FREE (zero opinião de agência).
 ================================================================
+v3.3 (dez/26): causalidade de verdade. Âncoras viraram step (forward-fill,
+sem interpolação com âncora futura — a interpolação antiga vazava o futuro,
+ex.: SLOOS fev/20 usava o survey de abr/20); SLOOS real do FRED
+(DRTSCILM, era âncora chutada); NCO com lag de publicação de 4 meses
+(FDIC publica ~4m após o início do trimestre); série válida só após
+24 meses de warmup; mês corrente parcial fora da leitura oficial;
+freeze projetado com taper mensal (sem cliff de calendário).
 v3.2 (out/26): MKT +vol de bonds. Pesquisa prévia (DGS10 2006→hoje):
 correl. bondvol×VIX 0,67 (normas 0,57) — não redundante; explica o que o
 VIX não vê (BREIT nov/22 com VIX calmo, rate-vol 2023, run-up 2007);
@@ -90,7 +97,10 @@ OP_DEFAULT = os.environ.get("DEUS_OP", "/tmp/opencode")
 
 W_MKT, W_SLOOS, W_SOLV, W_FREEZE = 0.25, 0.15, 0.25, 0.35
 
-# Fed survey — não é agência de rating, mantido da v2.2.
+# Fed survey — não é agência de rating. v3.3: a fonte oficial é o CSV real
+# sloos.csv (FRED DRTSCILM, líquida % apertando C&I, trimestral); estas
+# âncoras são só FALLBACK legado p/ quem não tiver o CSV (valores 2026 eram
+# chutados — não confiar, baixar o CSV).
 SLOOS_ANCHORS = [
     ("2006-01", 0), ("2007-07", 10), ("2007-10", 30), ("2008-01", 55),
     ("2008-10", 70), ("2009-04", 50), ("2010-01", 5), ("2019-01", 10),
@@ -129,8 +139,16 @@ FREEZE_PERIODS = [
     ("2022-11", "2024-03", 0.4),
     ("2026-01", "2026-10", 0.7),
     ("2026-02", "2026-02", 0.85),  # OBDC II halt permanente 18/fev/26.
-    ("2026-11", "2027-06", 0.5),   # PROJEÇÃO: backlog rolado. Revisar Q4/26.
+    # PROJEÇÃO (backlog rolado) com taper mensal — sem cliff de calendário:
+    ("2026-11", "2026-11", 0.6),
+    ("2026-12", "2026-12", 0.5),
+    ("2027-01", "2027-02", 0.4),
+    ("2027-03", "2027-04", 0.3),
+    ("2027-05", "2027-05", 0.2),
+    ("2027-06", "2027-06", 0.1),
 ]
+# Último mês de freeze OBSERVADO; depois disso é projeção (sinalizada na UI/CSV).
+FREEZE_OBSERVED_END = "2026-10"
 
 KEY_DATES = ["2007-06", "2007-08", "2008-03", "2008-09", "2008-12", "2009-12",
              "2020-02", "2020-03", "2020-04", "2020-07", "2022-11", "2023-03",
@@ -176,24 +194,45 @@ def monthly_avg(daily):
     return {k: sum(v) / len(v) for k, v in m.items()}
 
 
-def quarterly_ffill_monthly(q_daily, start, end):
-    """Trimestral (ex: FRED CORALACBN) → mensal causal por forward-fill.
+def _add_months(d, n):
+    y, m = d.year, d.month + int(n)
+    while m > 12:
+        y += 1
+        m -= 12
+    while m < 1:
+        y -= 1
+        m += 12
+    return dt.datetime(y, m, 1)
 
-    Mês usa o último trimestre <= mês. Nunca vê o futuro.
+
+def quarterly_ffill_monthly(q_daily, start, end, lag_months=0):
+    """Trimestral (ex: FRED CORALACBN/DRTSCILM) → mensal causal por ffill.
+
+    Mês usa o último trimestre já PUBLICADO: data efetiva = data do
+    trimestre + lag_months (publicação real: NCO FDIC ~4m após o início
+    do trimestre; SLOOS ~1m). lag 0 = comportamento v3.2. Meses antes da
+    primeira publicação simplesmente não entram (sem dado, sem chute).
     """
-    qs = sorted(d for d in q_daily)
+    qs = []
+    for dstr in sorted(q_daily):
+        try:
+            qd = dt.datetime.strptime(str(dstr)[:10], "%Y-%m-%d")
+        except ValueError:
+            continue
+        qs.append((_add_months(qd, lag_months), float(q_daily[dstr])))
+    qs.sort()
     out = {}
     qi = -1
     d = dt.datetime(start.year, start.month, 1)
     while d <= end:
-        iso = d.strftime("%Y-%m-%d")
-        while qi + 1 < len(qs) and qs[qi + 1][:10] <= iso:
+        while qi + 1 < len(qs) and qs[qi + 1][0] <= d:
             qi += 1
-        if qi < 0:
-            raise SystemExit("série trimestral começa após 2006-01.")
-        out[d.strftime("%Y-%m")] = float(q_daily[qs[qi]])
+        if qi >= 0:
+            out[d.strftime("%Y-%m")] = qs[qi][1]
         y, m = d.year, d.month
         d = dt.datetime(y + 1, 1, 1) if m == 12 else dt.datetime(y, m + 1, 1)
+    if not out:
+        raise SystemExit("série trimestral sem nenhum dado publicado na janela.")
     return out
 
 
@@ -221,6 +260,13 @@ W_BVOL = 0.20  # voz da bondvol dentro do MKT (pesquisa out/26: 5% efetivo).
 
 
 def anchor_series(anchors, start, end):
+    """Âncoras mensais CAUSAIS em step: o mês usa a última âncora <= mês.
+
+    v3.2 interpolava linearmente até a PRÓXIMA âncora — isso vazava o
+    futuro (fev/20 já carregava o survey de abr/20) e invalidava a
+    alegação de causalidade. Step é o único modo honesto p/ âncora
+    esparsa: vale o último valor conhecido até sair o próximo.
+    """
     if not anchors:
         raise ValueError("anchors vazio.")
     pts = sorted((dt.datetime.strptime(k, "%Y-%m"), float(v)) for k, v in anchors)
@@ -232,27 +278,20 @@ def anchor_series(anchors, start, end):
             ded[k] = v
         pts = sorted(ded.items())
     out = {}
-    ai = 0
+    ai = -1
     d = start
     last_t, last_v = pts[-1]
     warned = False
     while d <= end:
         while ai + 1 < len(pts) and pts[ai + 1][0] <= d:
             ai += 1
-        if ai + 1 < len(pts) and pts[ai][0] <= d < pts[ai + 1][0]:
-            t0, v0 = pts[ai]
-            t1, v1 = pts[ai + 1]
-            span = (t1 - t0).days
-            f_ = (d - t0).days / span if span > 0 else 0.0
-            cur = v0 + (v1 - v0) * f_
-        else:
-            cur = pts[ai][1] if d >= pts[ai][0] else pts[0][1]
-            if d > last_t and not warned:
-                warnings.warn(
-                    f"flat-forward após último anchor {last_t:%Y-%m} "
-                    f"(valor {last_v}). Atualize anchors."
-                )
-                warned = True
+        cur = pts[ai][1] if ai >= 0 else pts[0][1]
+        if ai >= len(pts) - 1 and d > last_t and not warned:
+            warnings.warn(
+                f"flat-forward após último anchor {last_t:%Y-%m} "
+                f"(valor {last_v}). Atualize anchors."
+            )
+            warned = True
         out[d.strftime("%Y-%m")] = cur
         y, m = d.year, d.month
         d = dt.datetime(y + 1, 1, 1) if m == 12 else dt.datetime(y, m + 1, 1)
@@ -266,6 +305,11 @@ def freeze_level(ym, periods):
         if dt.datetime.strptime(a, "%Y-%m") <= d <= dt.datetime.strptime(b, "%Y-%m"):
             lv = max(lv, float(v))
     return lv
+
+
+def freeze_is_projection(ym):
+    """True se o freeze do mês é projeção (depois do último observado)."""
+    return str(ym) > FREEZE_OBSERVED_END
 
 
 def expanding_norm(raw, min_window=24):
@@ -302,6 +346,115 @@ def combine(n_mk, n_sl, n_sv, n_fr, w=(W_MKT, W_SLOOS, W_SOLV, W_FREEZE)):
             for m in n_mk if m in n_sl and m in n_sv and m in n_fr}
 
 
+# v3.3: meses iniciais de warmup (norma expanding com n<24 satura em 0/100
+# e gritava TRAVA em 2006 sem crise) ficam FORA da série válida — as normas
+# continuam causais (histórico completo), só a leitura começa depois.
+WARMUP_MONTHS = 24
+# Mês só é "completo" (pode ser o mês oficial) com pelo menos isto de
+# observações diárias de VIX; o mês corrente parcial sai da leitura.
+COMPLETE_MIN_OBS = 18
+SLOOS_LAG_MONTHS = 1   # survey no mês, publicação no fim/início do seguinte
+NCO_LAG_MONTHS = 4     # FDIC QBP: trimestre T sai ~4m após o início de T
+
+
+def compute_from_dir(op_dir, end_ym=None):
+    """ÚNICA montagem da série RF (v3.3): main() CLI e o widget chamam isto.
+
+    Lê os CSVs FRED de op_dir (snapshot/state), monta as normas CAUSAIS,
+    aplica warmup de WARMUP_MONTHS e exclui o mês corrente parcial do
+    mês oficial. Levanta SystemExit (via load_fred) se faltar CSV
+    obrigatório — cabe ao chamador converter (o widget converte p/
+    RuntimeError; o CLI deixa sair com a dica de curl).
+    Retorna dict com months (válidos), idx/n_* filtrados, months_all,
+    counts (obs VIX/mês), partial_tail, sloos_src, opt_tags, norms, meta.
+    """
+    vix_d = load_fred(f"{op_dir}/vix.csv", "VIXCLS")
+    counts = {}
+    for dstr in vix_d:
+        counts[str(dstr)[:7]] = counts.get(str(dstr)[:7], 0) + 1
+    vix_m = monthly_avg(vix_d)
+    start_dt = dt.datetime(2006, 1, 1)
+    if end_ym:
+        end_dt = dt.datetime.strptime(str(end_ym)[:7], "%Y-%m")
+    else:
+        end_dt = dt.datetime.strptime(sorted(vix_m)[-1][:7], "%Y-%m")
+    # SLOOS: CSV real DRTSCILM preferido; fallback = âncoras legadas (step).
+    sloos_src = "âncoras legadas (sem sloos.csv)"
+    try:
+        sloos_m = quarterly_ffill_monthly(
+            load_fred(f"{op_dir}/sloos.csv", "DRTSCILM"),
+            start_dt, end_dt, lag_months=SLOOS_LAG_MONTHS)
+        sloos_src = "FRED DRTSCILM (sloos.csv)"
+    except (SystemExit, Exception):
+        sloos_m = anchor_series(SLOOS_ANCHORS, start_dt, end_dt)
+    nco_m = quarterly_ffill_monthly(
+        load_fred(f"{op_dir}/nco.csv", "CORALACBN"),
+        start_dt, end_dt, lag_months=NCO_LAG_MONTHS)
+    bk_m = anchor_series(BK_ANCHORS_RF, start_dt, end_dt)
+    distress_m = anchor_series(DISTRESS_ANCHORS_RF, start_dt, end_dt)
+    bvol_m = realized_bondvol(load_fred(f"{op_dir}/dgs10.csv", "DGS10"))
+    opt_monthly = {}
+    for fname, col, tag in [("oas.csv", "BAMLH0A0HYM2", "OAS"),
+                            ("ted.csv", "TEDRATE", "TED")]:
+        try:
+            mm = monthly_avg(load_fred(f"{op_dir}/{fname}", col))
+            if len(mm) >= 12:
+                opt_monthly[tag] = mm
+        except (SystemExit, Exception):
+            continue
+    months_all = sorted(set(vix_m) & set(sloos_m) & set(nco_m)
+                        & set(bk_m) & set(distress_m) & set(bvol_m))
+    if end_ym:
+        months_all = [m for m in months_all if m <= str(end_ym)[:7]]
+    if len(months_all) < 200:
+        raise SystemExit(f"meses com tudo: {len(months_all)} (<200). "
+                         "Verifique VIX/âncoras/NCO.")
+    # Mês corrente parcial (último, com poucas observações) fora da leitura.
+    partial_tail = None
+    if counts.get(months_all[-1], 0) < COMPLETE_MIN_OBS:
+        partial_tail = months_all[-1]
+    official = months_all[:-1] if partial_tail else list(months_all)
+    # Normas causais sobre o histórico COMPLETO (warmup só poda a leitura).
+    norms = {}
+    norms["VIX"] = expanding_norm({k: vix_m[k] for k in months_all})
+    norms["DISTRESS"] = expanding_norm({k: distress_m[k] for k in months_all})
+    norms["BONDVOL"] = expanding_norm({k: bvol_m[k] for k in months_all})
+    n_opts = [norms["DISTRESS"]]
+    for tag, mm in opt_monthly.items():
+        common = sorted(set(months_all) & set(mm))
+        if len(common) >= 12:
+            norms[tag] = expanding_norm({k: mm[k] for k in common})
+            n_opts.append(norms[tag])
+    n_mkt_all = {}
+    for m in months_all:
+        base = [norms["VIX"][m]] + [nn[m] for nn in n_opts if m in nn]
+        n_mkt_all[m] = W_BVOL * norms["BONDVOL"][m] \
+            + (1.0 - W_BVOL) * (sum(base) / len(base))
+    n_sloos_all = expanding_norm({k: sloos_m[k] for k in months_all})
+    n_nco = expanding_norm({k: nco_m[k] for k in months_all})
+    n_bk = expanding_norm({k: bk_m[k] for k in months_all})
+    n_solv_all = {m: (n_nco[m] + n_bk[m]) / 2.0 for m in months_all}
+    n_freeze_all = {k: freeze_level(k, FREEZE_PERIODS) * 100.0
+                    for k in months_all}
+    idx_all = combine(n_mkt_all, n_sloos_all, n_solv_all, n_freeze_all)
+    norms["NCO"], norms["BK"] = n_nco, n_bk  # p/ decomposição detalhada
+    valid = official[WARMUP_MONTHS:]
+    keep = set(valid)
+    filt = lambda d: {k: v for k, v in d.items() if k in keep}
+    return {
+        "months": valid, "months_all": months_all,
+        "idx": filt(idx_all), "n_mkt": filt(n_mkt_all),
+        "n_sloos": filt(n_sloos_all), "n_solv": filt(n_solv_all),
+        "n_freeze": filt(n_freeze_all),
+        "norms": {k: filt(v) for k, v in norms.items()},
+        "counts": counts, "partial_tail": partial_tail,
+        "sloos_src": sloos_src, "opt_tags": list(opt_monthly),
+        "meta": {"vix_m": vix_m, "sloos_m": sloos_m, "nco_m": nco_m,
+                 "bk_m": bk_m, "distress_m": distress_m, "bvol_m": bvol_m,
+                 "opt_monthly": opt_monthly},
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="DEUS-Freeze RF v3.0 (rating-free).")
     ap.add_argument("--out", default=OUT_DEFAULT)
@@ -310,63 +463,24 @@ def main(argv=None):
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
 
-    # --- MKT: VIX obrigatório (2006→hoje, puro mercado) + OAS/TED opcionais ---
-    vix_d = load_fred(f"{args.op}/vix.csv", "VIXCLS")
-    vix_m = monthly_avg(vix_d)
-    opt_series = {}
-    for fname, col, tag in [("oas.csv", "BAMLH0A0HYM2", "OAS"),
-                            ("ted.csv", "TEDRATE", "TED")]:
-        try:
-            dd = load_fred(f"{args.op}/{fname}", col)
-            mm = monthly_avg(dd)
-            if len(mm) >= 12:
-                opt_series[tag] = mm
-            else:
-                print(f"aviso: {tag} curto ({len(mm)} meses), ignorado no MKT.")
-        except SystemExit as e:
-            print(f"aviso: {tag} ausente ({e}). MKT usa VIX.")
-    if args.end:
-        end_dt = dt.datetime.strptime(args.end, "%Y-%m")
-    else:
-        end_dt = dt.datetime.strptime(sorted(vix_m)[-1][:7], "%Y-%m")
-    start_dt = dt.datetime(2006, 1, 1)
-    if end_dt < start_dt:
-        raise SystemExit(f"--end antes de 2006-01.")
-
-    sloos_m = anchor_series(SLOOS_ANCHORS, start_dt, end_dt)
-    # SOLV explícito fase 1: NCO FDIC (FRED, ffill causal) + falências Courts.
-    nco_d = load_fred(f"{args.op}/nco.csv", "CORALACBN")
-    nco_m = quarterly_ffill_monthly(nco_d, start_dt, end_dt)
-    bk_m = anchor_series(BK_ANCHORS_RF, start_dt, end_dt)
-    distress_m = anchor_series(DISTRESS_ANCHORS_RF, start_dt, end_dt)
-    bvol_m = realized_bondvol(load_fred(f"{args.op}/dgs10.csv", "DGS10"))
-    months = sorted(set(vix_m) & set(sloos_m) & set(nco_m) & set(bk_m) & set(distress_m) & set(bvol_m))
-    if len(months) < 200:
-        raise SystemExit(f"meses com tudo: {len(months)} (<200). Verifique VIX/âncoras.")
-    if months[0] != "2006-01":
-        warnings.warn(f"série começa em {months[0]}, não 2006-01.")
-
-    n_vix = expanding_norm({k: vix_m[k] for k in months})
-    n_distress = expanding_norm({k: distress_m[k] for k in months})
-    n_bvol = expanding_norm({k: bvol_m[k] for k in months})
-    n_opts = [n_distress]  # vozes de preço p/ dividir os 80% (bondvol tem peso próprio).
-    for tag, mm in opt_series.items():
-        common = sorted(set(months) & set(mm))
-        if len(common) >= 12:
-            nn = expanding_norm({k: mm[k] for k in common})
-            n_opts.append(nn)
-    # MKT: W_BVOL p/ bondvol + resto dividido nas vozes de preço disponíveis.
-    n_mkt = {}
-    for m in months:
-        base = [n_vix[m]] + [nn[m] for nn in n_opts if m in nn]
-        n_mkt[m] = W_BVOL * n_bvol[m] + (1.0 - W_BVOL) * (sum(base) / len(base))
-    n_sloos = expanding_norm({k: sloos_m[k] for k in months})
-    # SOLV = média de charge-off realizado + falências (ambos sem agência).
-    n_nco = expanding_norm({k: nco_m[k] for k in months})
-    n_bk = expanding_norm({k: bk_m[k] for k in months})
-    n_solv = {m: (n_nco[m] + n_bk[m]) / 2.0 for m in months}
-    n_freeze = {k: freeze_level(k, FREEZE_PERIODS) * 100.0 for k in months}
-    idx = combine(n_mkt, n_sloos, n_solv, n_freeze)
+    # --- v3.3: montagem ÚNICA via compute_from_dir (mesma do widget) ---
+    _r = compute_from_dir(args.op, end_ym=args.end)
+    months = _r["months"]
+    idx, n_mkt, n_sloos = _r["idx"], _r["n_mkt"], _r["n_sloos"]
+    n_solv, n_freeze = _r["n_solv"], _r["n_freeze"]
+    _meta = _r["meta"]
+    vix_m, sloos_m, nco_m = _meta["vix_m"], _meta["sloos_m"], _meta["nco_m"]
+    bk_m, distress_m, bvol_m = _meta["bk_m"], _meta["distress_m"], _meta["bvol_m"]
+    opt_series = _meta["opt_monthly"]
+    counts = _r["counts"]
+    n_vix, n_distress, n_bvol = (_r["norms"]["VIX"], _r["norms"]["DISTRESS"],
+                                 _r["norms"]["BONDVOL"])
+    end_dt = dt.datetime.strptime(months[-1], "%Y-%m")
+    if _r["partial_tail"]:
+        print(f"aviso: {_r['partial_tail']} parcial "
+              f"({counts.get(_r['partial_tail'], 0)} obs VIX) fora da leitura oficial.")
+    print(f"SLOOS: {_r['sloos_src']}; série válida desde {months[0]} "
+          f"(warmup {WARMUP_MONTHS}m fora).")
 
     last_fz = max(dt.datetime.strptime(b, "%Y-%m") for _, b, _ in FREEZE_PERIODS)
     end_ym = end_dt.strftime("%Y-%m")
@@ -389,8 +503,14 @@ def main(argv=None):
     for nome, w, n in [("mkt", W_MKT, n_mkt[now]), ("sloos", W_SLOOS, n_sloos[now]),
                        ("solv", W_SOLV, n_solv[now]), ("freeze", W_FREEZE, n_freeze[now])]:
         print(f"  {nome:<8} peso {w*100:4.0f}% x norm {n:5.1f} = {w*n:5.1f}pts")
-    print(f"  (mkt: VIX {n_vix[now]:.1f} + DISTRESS {n_distress[now]:.1f} + BONDVOL {n_bvol[now]:.1f} = {n_mkt[now]:.1f}; "
-          f"solv: NCO {nco_m[now]:.2f}%→{n_nco[now]:.1f} + BK {bk_m[now]:.2f}M→{n_bk[now]:.1f})")
+    _vox = ["VIX", "DISTRESS", "BONDVOL"] + [t for t in _r["opt_tags"]
+                                             if now in _r["norms"].get(t, {})]
+    _vox_s = " + ".join(f"{k} {_r['norms'][k][now]:.1f}" for k in _vox)
+    _frz_tag = " [PROJETADO]" if freeze_is_projection(now) else ""
+    print(f"  (mkt: {_vox_s} = {n_mkt[now]:.1f}; "
+          f"solv: NCO {nco_m[now]:.2f}%→{_r['norms']['NCO'][now]:.1f} + "
+          f"BK {bk_m[now]:.2f}M→{_r['norms']['BK'][now]:.1f}; "
+          f"freeze{_frz_tag} {n_freeze[now]:.0f})")
 
     def checks(index):
         return [
@@ -440,6 +560,8 @@ def main(argv=None):
 
     # ---- TESTES BACKLOG (fila) ----
     print("\nBACKLOG TESTS (fila/eventos):")
+    _tf = ["2026-10", "2026-11", "2026-12", "2027-01", "2027-02",
+           "2027-03", "2027-04", "2027-05", "2027-06", "2027-07"]
     bt = [
         ("freeze jan/26 ==0.70 (teto 5%)", abs(freeze_level("2026-01", FREEZE_PERIODS) - 0.70) < 1e-9),
         ("freeze fev/26 ==0.85 (OBDC II pico via max)", abs(freeze_level("2026-02", FREEZE_PERIODS) - 0.85) < 1e-9),
@@ -449,7 +571,7 @@ def main(argv=None):
         ("overlap usa max (fev/26 >= jan/26)", freeze_level("2026-02", FREEZE_PERIODS) >= freeze_level("2026-01", FREEZE_PERIODS)),
         ("KEY_DATES com guard (2025-08 em idx)", "2025-08" in idx),
         ("KEY_DATES com guard (2026-02 em idx)", "2026-02" in idx),
-        ("NCO pico 2009-Q4 ==3.14% (FDIC)", abs(nco_m.get("2009-10", 0) - 3.14) < 1e-9),
+        ("NCO pico 3.14% só a partir de 2010-01 (lag publicação)", abs(max(nco_m.values()) - 3.14) < 1e-9 and min(m for m, v in nco_m.items() if abs(v - 3.14) < 1e-9) >= "2010-01"),
         ("BK pico 2010 (1.53M) > BK 2026 (0.56M)", bk_m.get("2010-12", 0) > bk_m.get("2026-09", 0)),
         ("distress dez/08 (30) > distress jul/26 (6.89)", distress_m.get("2008-12", 0) > distress_m.get("2026-07", 0)),
         ("bondvol out/08 pico > media (pesquisa 6/6)", bvol_m.get("2008-10", 0) > 5.16),
@@ -457,6 +579,11 @@ def main(argv=None):
         ("bondvol out/22 elevada no ciclo de hikes", bvol_m.get("2022-10", 0) > 5.0),
         ("bondvol nov/23 diverge do VIX (rates sem acoes)", bvol_m.get("2023-11", 0) > 7.0 and vix_m.get("2023-11", 99) < 15),
         ("bondvol fev/26 calma no halt (era credito)", bvol_m.get("2026-02", 0) < 4.0),
+        ("causal step: sloos mar/20 == fev/20, sem vazar abr/20 (41.5)", sloos_m.get("2020-03") == sloos_m.get("2020-02") and abs(sloos_m.get("2020-02", 99) - 41.5) > 1e-9),
+        ("warmup: série válida começa >=2008-01", months[0] >= "2008-01"),
+        ("mês oficial completo (>=18 obs VIX)", counts.get(now, 0) >= COMPLETE_MIN_OBS),
+        ("taper freeze sem cliff (queda <=0.11/mês)", all(abs(freeze_level(a, FREEZE_PERIODS) - freeze_level(b, FREEZE_PERIODS)) <= 0.11 for a, b in zip(_tf, _tf[1:]))),
+        ("SLOOS real: pico DRTSCILM 83.6 (se CSV presente)", (abs(max(sloos_m.values()) - 83.6) < 1e-9) if _r["sloos_src"].startswith("FRED") else True),
     ]
     bok = 0
     for name, p in bt:
@@ -472,7 +599,7 @@ def main(argv=None):
                     "sloos_tight", "freeze",
                     "n_mkt", "n_sloos", "n_solv", "n_freeze", "freeze_proj"])
         for m in months:
-            proj = 1 if dt.datetime.strptime(m, "%Y-%m") > dt.datetime.strptime("2026-10", "%Y-%m") else 0
+            proj = 1 if freeze_is_projection(m) else 0
             w.writerow([m, f"{idx[m]:.1f}", band(idx[m]), f"{vix_m[m]:.2f}",
                         f"{bvol_m[m]:.2f}", f"{nco_m[m]:.2f}", f"{bk_m[m]:.3f}", f"{distress_m[m]:.2f}",
                         f"{sloos_m[m]:.1f}", f"{freeze_level(m, FREEZE_PERIODS):.2f}",
